@@ -21,6 +21,7 @@ import uuid
 import random
 import string
 import re
+import math
 
 
 load_dotenv()
@@ -31,6 +32,10 @@ MESSAGE_UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
 MAX_MESSAGE_IMAGE_SIZE = 5 * 1024 * 1024
 MAX_PAYMENT_RECEIPT_SIZE = 5 * 1024 * 1024
+DELIVERY_BASE_FEE = 50
+DELIVERY_INCLUDED_DISTANCE_KM = 10
+DELIVERY_SURCHARGE_PER_10KM = 20
+OWNER_DELIVERY_COORDINATES = (14.27175, 121.39086111111111)
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
@@ -43,6 +48,7 @@ app = Flask(__name__, static_folder=None, template_folder='../frontend')
 BREVO_API_KEY = os.getenv("BREVO_API_KEY")
 BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL")
 BREVO_SENDER_NAME = os.getenv("BREVO_SENDER_NAME", "Juana's Ribbon")
+
 
 # OTP Configuration
 OTP_EXPIRY_MINUTES = int(os.getenv('OTP_EXPIRY_MINUTES', 10))
@@ -70,6 +76,7 @@ orders_collection = db['orders']
 inventory_collection = db['inventory']
 login_history_collection = db['login_history']
 categories_collection = db['categories']
+product_archive_collection = db['product_archive']
 messages_collection = db['messages']
 otp_collection = db['otp_tokens']
 notifications_collection = db['notifications']
@@ -148,6 +155,7 @@ chat_sessions = {}
 CONTACT_INFO = {
     'phone': '0995 196 6543',
     'address': 'Bagumbayan, Sta Cruz, Philippines, 4009',
+    'maps': 'https://www.google.com/maps/search/?api=1&query=14.27175%2C121.39086111111111',
     'instagram': 'https://www.instagram.com/juanasribbon?igsh=eXNteDV4MDhxa3ho',
     'facebook': 'https://www.facebook.com/share/17xzjJFzXD/'
 }
@@ -241,6 +249,7 @@ def send_otp_email(email, otp, purpose="registration"):
         print(f"Error sending OTP email to {email}: {str(e)}")
         return False
 
+
 def save_otp(email, otp, purpose='registration'):
     """Save OTP to database with expiry"""
     expiry_time = datetime.now() + timedelta(minutes=OTP_EXPIRY_MINUTES)
@@ -288,7 +297,10 @@ def seed_data():
         print("Owner account created: admin@gmail.com / admin123")
     
    
-    if products_collection.count_documents({}) == 0:
+    if (
+        products_collection.count_documents({}) == 0
+        and product_archive_collection.count_documents({'entity_type': 'product'}) == 0
+    ):
         products = [
             {
                 'category': 'SATIN RIBBON FLOWERS',
@@ -404,10 +416,14 @@ def seed_data():
                     'last_updated': datetime.now().isoformat()
                 })
         
-        inventory_collection.insert_many(inventory_list)
+        if inventory_list:
+            inventory_collection.insert_many(inventory_list)
     
     
-    if categories_collection.count_documents({}) == 0:
+    if (
+        categories_collection.count_documents({}) == 0
+        and product_archive_collection.count_documents({'entity_type': 'category'}) == 0
+    ):
         default_categories = [
             {'name': 'SATIN RIBBON FLOWERS', 'created_at': datetime.now().isoformat()},
             {'name': 'LOVER INSPIRED BOUQUET', 'created_at': datetime.now().isoformat()},
@@ -511,10 +527,6 @@ def get_date_filter(period):
 @app.route('/')
 def index():
     return send_from_directory(FRONTEND_DIR, 'index.html')
-
-@app.route('/health')
-def health():
-    return 'ok', 200
 
 @app.route('/index.html')
 @app.route('/home')
@@ -983,6 +995,31 @@ def get_products():
     products = list(products_collection.find({}, {'_id': 0}))
     return jsonify({'success': True, 'products': products})
 
+def calculate_delivery_fee(latitude, longitude):
+    origin_latitude, origin_longitude = OWNER_DELIVERY_COORDINATES
+    latitude_delta = math.radians(latitude - origin_latitude)
+    longitude_delta = math.radians(longitude - origin_longitude)
+    origin_latitude_radians = math.radians(origin_latitude)
+    latitude_radians = math.radians(latitude)
+    haversine = (
+        math.sin(latitude_delta / 2) ** 2 +
+        math.cos(origin_latitude_radians) *
+        math.cos(latitude_radians) *
+        math.sin(longitude_delta / 2) ** 2
+    )
+    distance_km = 6371 * 2 * math.atan2(
+        math.sqrt(haversine),
+        math.sqrt(1 - min(1, haversine))
+    )
+    additional_blocks = math.ceil(
+        max(
+            0,
+            (distance_km - DELIVERY_INCLUDED_DISTANCE_KM) / DELIVERY_INCLUDED_DISTANCE_KM - 1e-9
+        )
+    )
+    fee = DELIVERY_BASE_FEE + additional_blocks * DELIVERY_SURCHARGE_PER_10KM
+    return fee, distance_km
+
 @app.route('/orders', methods=['POST'])
 def place_order():
     data = request.json
@@ -1076,6 +1113,51 @@ def calendar_order():
     if not is_valid:
         return jsonify({'success': False, 'message': result})
 
+    method = str(data.get('method', 'pickup')).lower()
+    if method not in {'delivery', 'pickup'}:
+        return jsonify({'success': False, 'message': 'Invalid delivery method'})
+
+    address = ''
+    delivery_fee = 0
+    if method == 'delivery':
+        address_parts = data.get('address_parts')
+        required_address_fields = ('street', 'barangay', 'city_town', 'province')
+        if not isinstance(address_parts, dict) or any(
+            not isinstance(address_parts.get(field), str) or not address_parts[field].strip()
+            for field in required_address_fields
+        ):
+            return jsonify({'success': False, 'message': 'Please complete all delivery address fields'})
+
+        coordinates = data.get('delivery_coordinates')
+        if not isinstance(coordinates, dict):
+            return jsonify({'success': False, 'message': 'Please enter delivery address coordinates'})
+        try:
+            latitude = float(coordinates.get('latitude'))
+            longitude = float(coordinates.get('longitude'))
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'Please enter valid delivery address coordinates'})
+        if (
+            not math.isfinite(latitude) or not math.isfinite(longitude) or
+            not -90 <= latitude <= 90 or not -180 <= longitude <= 180
+        ):
+            return jsonify({'success': False, 'message': 'Please enter valid delivery address coordinates'})
+
+        delivery_fee, _ = calculate_delivery_fee(latitude, longitude)
+        address = ', '.join(
+            [address_parts['street'].strip(), f"Brgy. {address_parts['barangay'].strip()}",
+             address_parts['city_town'].strip(), address_parts['province'].strip()]
+        )
+
+    try:
+        subtotal = float(data.get('subtotal', 0))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid order subtotal'})
+    if not math.isfinite(subtotal) or subtotal < 0:
+        return jsonify({'success': False, 'message': 'Invalid order subtotal'})
+    if subtotal.is_integer():
+        subtotal = int(subtotal)
+    total = subtotal + delivery_fee
+
     payment_receipt_url = None
     if payment == 'gcash':
         receipt_file = request.files.get('payment_receipt')
@@ -1111,11 +1193,11 @@ def calendar_order():
         'order_id': order_id,
         'customer_gmail': data.get('customer_gmail'),
         'items': data.get('items', []),
-        'subtotal': data.get('subtotal', 0),
-        'delivery_fee': data.get('delivery_fee', 0),
-        'total': data.get('total', 0),
-        'method': data.get('method', 'pickup'),
-        'address': data.get('address', ''),
+        'subtotal': subtotal,
+        'delivery_fee': delivery_fee,
+        'total': total,
+        'method': method,
+        'address': address,
         'scheduled_date': date,
         'scheduled_time': time,
         'scheduled_datetime': result,
@@ -1872,7 +1954,7 @@ def toggle_variant_availability():
 
 @app.route('/add-product-variant', methods=['POST'])
 def add_product_variant():
-    data = request.json
+    data = request.json or {}
     product_name = data.get('product_name')
     variant = data.get('variant')
     variant_type = data.get('variant_type', 'color') 
@@ -1894,6 +1976,17 @@ def add_product_variant():
     
     if variant.upper() in [v.upper() for v in existing_variants]:
         return jsonify({'success': False, 'message': f'{variant_type.capitalize()} already exists'})
+
+    if product_archive_collection.find_one({
+        'entity_type': 'variant',
+        'product_name': product_name,
+        'name': variant.upper(),
+        'variant_type': variant_type
+    }):
+        return jsonify({
+            'success': False,
+            'message': f'This {variant_type} is in the archive; restore or permanently delete it first'
+        })
     
     
     products_collection.update_one(
@@ -1921,14 +2014,16 @@ def add_product_variant():
 
 @app.route('/remove-product-variant', methods=['POST'])
 def remove_product_variant():
-    data = request.json
-    product_name = data.get('product_name')
-    variant = data.get('variant')
-    variant_type = data.get('variant_type', 'color')
+    data = request.json or {}
+    product_name = (data.get('product_name') or '').strip()
+    variant = (data.get('variant') or '').strip()
+    variant_type = (data.get('variant_type') or 'color').lower()
     
     if not product_name or not variant:
         return jsonify({'success': False, 'message': 'Missing product_name or variant'})
     
+    if variant_type not in ('color', 'flavor'):
+        return jsonify({'success': False, 'message': 'Invalid variant type'})
     
     product = products_collection.find_one({'name': product_name})
     if not product:
@@ -1936,27 +2031,54 @@ def remove_product_variant():
     
     
     field = 'colors' if variant_type == 'color' else 'flavors'
+    existing_variant = next(
+        (
+            value for value in product.get(field, [])
+            if isinstance(value, str) and value.upper() == variant.upper()
+        ),
+        None
+    )
+    if not existing_variant:
+        return jsonify({'success': False, 'message': 'Variant not found'})
+
+    inventory = inventory_collection.find_one({
+        'product_name': product_name,
+        'variant': existing_variant
+    })
+    if inventory and int(inventory.get('reserved', 0) or 0) > 0:
+        return jsonify({
+            'success': False,
+            'message': 'This variant has stock reserved for active orders; complete or cancel those orders first'
+        }), 409
+
+    product_archive_collection.insert_one({
+        'entity_type': 'variant',
+        'name': existing_variant,
+        'product_name': product_name,
+        'variant_type': variant_type,
+        'inventory': inventory,
+        'archived_at': datetime.now().isoformat()
+    })
+
     products_collection.update_one(
-        {'name': product_name},
-        {'$pull': {field: variant}}
+        {'_id': product['_id']},
+        {'$pull': {field: existing_variant}}
     )
     
     
-    inventory_collection.delete_one({
-        'product_name': product_name,
-        'variant': variant
-    })
+    if inventory:
+        inventory_collection.delete_one({'_id': inventory['_id']})
     
     return jsonify({
         'success': True,
-        'message': f'{variant_type.capitalize()} removed successfully',
-        'variant': variant
+        'message': f'{variant_type.capitalize()} archived successfully',
+        'variant': existing_variant
     })
 
 
 @app.route('/add-new-product', methods=['POST'])
 def add_new_product():
-    data = request.json
+    data = request.json or {}
     name = data.get('name', '').strip()
     category = data.get('category', '').strip()
     prices = data.get('prices', {})
@@ -1975,6 +2097,12 @@ def add_new_product():
     existing = products_collection.find_one({'name': name})
     if existing:
         return jsonify({'success': False, 'message': 'Product already exists'})
+
+    if product_archive_collection.find_one({'entity_type': 'product', 'name': name}):
+        return jsonify({
+            'success': False,
+            'message': 'This product is in the archive; restore or permanently delete it first'
+        })
     
     
     new_product = {
@@ -2020,8 +2148,8 @@ def add_new_product():
 
 @app.route('/delete-product', methods=['POST'])
 def delete_product():
-    data = request.json
-    product_name = data.get('product_name')
+    data = request.json or {}
+    product_name = (data.get('product_name') or '').strip()
     
     if not product_name:
         return jsonify({'success': False, 'message': 'Product name is required'})
@@ -2031,28 +2159,27 @@ def delete_product():
     if not product:
         return jsonify({'success': False, 'message': 'Product not found'})
     
-    
-    
-    image_filename = product.get('image')
-    if image_filename and image_filename != 'default.jpg':
-        image_path = os.path.join(UPLOAD_FOLDER, image_filename)
-        media_collection.delete_one({'filename': f'images/{image_filename}'})
-        if os.path.exists(image_path):
-            try:
-                os.remove(image_path)
-                print(f"Deleted image: {image_filename}")
-            except Exception as e:
-                print(f"Error deleting image {image_filename}: {e}")
-    
-    
-    products_collection.delete_one({'name': product_name})
-    
-    
+    inventory = list(inventory_collection.find({'product_name': product_name}))
+    if any(int(item.get('reserved', 0) or 0) > 0 for item in inventory):
+        return jsonify({
+            'success': False,
+            'message': 'This product has stock reserved for active orders; complete or cancel those orders first'
+        }), 409
+
+    product_archive_collection.insert_one({
+        'entity_type': 'product',
+        'name': product_name,
+        'product': product,
+        'inventory': inventory,
+        'archived_at': datetime.now().isoformat()
+    })
+
+    products_collection.delete_one({'_id': product['_id']})
     inventory_collection.delete_many({'product_name': product_name})
     
     return jsonify({
         'success': True,
-        'message': 'Product deleted successfully'
+        'message': 'Product moved to archive'
     })
 
 
@@ -2224,7 +2351,7 @@ def get_categories():
 
 @app.route('/add-category', methods=['POST'])
 def add_category():
-    data = request.json
+    data = request.json or {}
     category_name = data.get('name', '').strip()
     
     if not category_name:
@@ -2234,6 +2361,15 @@ def add_category():
     existing = categories_collection.find_one({'name': category_name.upper()})
     if existing:
         return jsonify({'success': False, 'message': 'Category already exists'})
+
+    if product_archive_collection.find_one({
+        'entity_type': 'category',
+        'name': category_name.upper()
+    }):
+        return jsonify({
+            'success': False,
+            'message': 'This category is in the archive; restore or permanently delete it first'
+        })
     
     categories_collection.insert_one({
         'name': category_name.upper(),
@@ -2248,8 +2384,8 @@ def add_category():
 
 @app.route('/delete-category', methods=['POST'])
 def delete_category():
-    data = request.json
-    category_name = data.get('name', '').strip()
+    data = request.json or {}
+    category_name = (data.get('name') or '').strip()
     
     if not category_name:
         return jsonify({'success': False, 'message': 'Category name is required'})
@@ -2259,15 +2395,180 @@ def delete_category():
     if product_count > 0:
         return jsonify({
             'success': False, 
-            'message': f'Cannot delete category. It has {product_count} product(s). Delete or move products first.'
+            'message': f'Cannot archive category. It has {product_count} product(s). Archive or move products first.'
         })
     
-    result = categories_collection.delete_one({'name': category_name.upper()})
-    
-    if result.deleted_count > 0:
-        return jsonify({'success': True, 'message': 'Category deleted successfully'})
-    else:
+    category = categories_collection.find_one({'name': category_name.upper()})
+    if not category:
         return jsonify({'success': False, 'message': 'Category not found'})
+
+    product_archive_collection.insert_one({
+        'entity_type': 'category',
+        'name': category['name'],
+        'category': category,
+        'archived_at': datetime.now().isoformat()
+    })
+    categories_collection.delete_one({'_id': category['_id']})
+    return jsonify({'success': True, 'message': 'Category moved to archive'})
+
+
+@app.route('/get-product-archive', methods=['GET'])
+def get_product_archive():
+    archived_items = []
+    for item in product_archive_collection.find().sort('archived_at', -1):
+        product = item.get('product') or {}
+        archived_items.append({
+            'archive_id': str(item['_id']),
+            'entity_type': item.get('entity_type', 'unknown'),
+            'name': item.get('name', ''),
+            'product_name': item.get('product_name', ''),
+            'variant_type': item.get('variant_type', ''),
+            'category': product.get('category', ''),
+            'archived_at': item.get('archived_at', '')
+        })
+    return jsonify({'success': True, 'items': archived_items})
+
+
+@app.route('/restore-archived-item', methods=['POST'])
+def restore_archived_item():
+    data = request.json or {}
+    archive_id = data.get('archive_id', '')
+    if not ObjectId.is_valid(archive_id):
+        return jsonify({'success': False, 'message': 'Invalid archive item'}), 400
+
+    archived_item = product_archive_collection.find_one({'_id': ObjectId(archive_id)})
+    if not archived_item:
+        return jsonify({'success': False, 'message': 'Archive item not found'}), 404
+
+    entity_type = archived_item.get('entity_type')
+    if entity_type == 'product':
+        product = archived_item.get('product')
+        if not product:
+            return jsonify({'success': False, 'message': 'Archived product data is missing'}), 400
+
+        product_name = product.get('name', '')
+        if products_collection.find_one({'name': product_name}):
+            return jsonify({'success': False, 'message': 'A product with this name already exists'}), 409
+
+        category_name = product.get('category', '')
+        if (
+            category_name
+            and not categories_collection.find_one({'name': category_name.upper()})
+        ):
+            return jsonify({
+                'success': False,
+                'message': 'Restore or recreate this product category first'
+            }), 409
+
+        if inventory_collection.count_documents({'product_name': product_name}) > 0:
+            return jsonify({
+                'success': False,
+                'message': 'Inventory already exists for this product; resolve it before restoring'
+            }), 409
+
+        products_collection.insert_one(product)
+        inventory = archived_item.get('inventory', [])
+        if inventory:
+            inventory_collection.insert_many(inventory)
+
+    elif entity_type == 'variant':
+        product_name = archived_item.get('product_name', '')
+        variant_name = archived_item.get('name', '')
+        variant_type = archived_item.get('variant_type')
+        if variant_type not in ('color', 'flavor'):
+            return jsonify({'success': False, 'message': 'Archived variant type is invalid'}), 400
+
+        product = products_collection.find_one({'name': product_name})
+        if not product:
+            return jsonify({
+                'success': False,
+                'message': 'Restore the product before restoring this variant'
+            }), 409
+
+        field = 'colors' if variant_type == 'color' else 'flavors'
+        if any(
+            isinstance(value, str) and value.upper() == variant_name.upper()
+            for value in product.get(field, [])
+        ):
+            return jsonify({'success': False, 'message': 'This variant already exists'}), 409
+
+        inventory = archived_item.get('inventory')
+        if inventory and inventory_collection.find_one({
+            'product_name': product_name,
+            'variant': inventory.get('variant', variant_name)
+        }):
+            return jsonify({'success': False, 'message': 'Inventory already exists for this variant'}), 409
+
+        products_collection.update_one(
+            {'_id': product['_id']},
+            {'$push': {field: variant_name}}
+        )
+        if inventory:
+            inventory_collection.insert_one(inventory)
+
+    elif entity_type == 'category':
+        category = archived_item.get('category')
+        if not category:
+            return jsonify({'success': False, 'message': 'Archived category data is missing'}), 400
+        if categories_collection.find_one({'name': category.get('name', '').upper()}):
+            return jsonify({'success': False, 'message': 'This category already exists'}), 409
+        categories_collection.insert_one(category)
+
+    else:
+        return jsonify({'success': False, 'message': 'Unknown archive item type'}), 400
+
+    product_archive_collection.delete_one({'_id': archived_item['_id']})
+    return jsonify({'success': True, 'message': 'Item restored successfully'})
+
+
+@app.route('/delete-archived-item', methods=['POST'])
+def delete_archived_item():
+    data = request.json or {}
+    archive_id = data.get('archive_id', '')
+    if not ObjectId.is_valid(archive_id):
+        return jsonify({'success': False, 'message': 'Invalid archive item'}), 400
+
+    archived_item = product_archive_collection.find_one({'_id': ObjectId(archive_id)})
+    if not archived_item:
+        return jsonify({'success': False, 'message': 'Archive item not found'}), 404
+
+    if archived_item.get('entity_type') == 'product':
+        product = archived_item.get('product', {})
+        image_filename = product.get('image')
+        if (
+            image_filename
+            and image_filename != 'default.jpg'
+            and os.path.basename(image_filename) == image_filename
+        ):
+            image_references = products_collection.count_documents({'image': image_filename})
+            archived_image_references = product_archive_collection.count_documents({
+                'entity_type': 'product',
+                'product.image': image_filename,
+                '_id': {'$ne': archived_item['_id']}
+            })
+            if not image_references and not archived_image_references:
+                image_path = os.path.join(UPLOAD_FOLDER, image_filename)
+                if os.path.exists(image_path):
+                    os.remove(image_path)
+                media_collection.delete_one({'filename': f'images/{image_filename}'})
+        product_archive_collection.delete_many({
+            'entity_type': 'variant',
+            'product_name': archived_item.get('name')
+        })
+
+    elif archived_item.get('entity_type') == 'category':
+        category_name = archived_item.get('name', '')
+        product_count = products_collection.count_documents({
+            'category': category_name.upper()
+        })
+        if product_count:
+            return jsonify({
+                'success': False,
+                'message': f'Cannot permanently delete this category; {product_count} active product(s) use it'
+            }), 409
+
+    product_archive_collection.delete_one({'_id': archived_item['_id']})
+    return jsonify({'success': True, 'message': 'Archive item permanently deleted'})
 
 
 @app.route('/upload-product-image', methods=['POST'])
@@ -2421,7 +2722,10 @@ def chat():
             if requested_phone and not (requested_address or requested_instagram or requested_facebook):
                 response = f"You can reach Juana's Ribbon at {CONTACT_INFO['phone']}."
             elif requested_address and not (requested_phone or requested_instagram or requested_facebook):
-                response = f"Juana's Ribbon is located at {CONTACT_INFO['address']}."
+                response = (
+                    f"Juana's Ribbon is located at {CONTACT_INFO['address']}.\n"
+                    f"Find us on Google Maps: {CONTACT_INFO['maps']}"
+                )
             elif requested_instagram and not (requested_phone or requested_address or requested_facebook):
                 response = f"Follow Juana's Ribbon on Instagram: {CONTACT_INFO['instagram']}"
             elif requested_facebook and not (requested_phone or requested_address or requested_instagram):
@@ -2431,6 +2735,7 @@ def chat():
                     "Here is Juana's Ribbon's contact information:\n"
                     f"Phone: {CONTACT_INFO['phone']}\n"
                     f"Address: {CONTACT_INFO['address']}\n"
+                    f"Map: {CONTACT_INFO['maps']}\n"
                     f"Instagram: {CONTACT_INFO['instagram']}\n"
                     f"Facebook: {CONTACT_INFO['facebook']}"
                 )
@@ -2443,6 +2748,65 @@ def chat():
             })
             return jsonify({'response': response})
         
+        is_order_status_question = (
+            re.search(r'\borders?\b.*\b(status|track|tracking|progress)\b', lower_msg)
+            or re.search(r'\b(status|track|tracking|progress)\b.*\borders?\b', lower_msg)
+            or 'where is my order' in lower_msg
+        )
+        if is_order_status_question:
+            if not customer_email or customer_email == 'guest':
+                response = "Please log in with your customer Gmail first, then ask me for your order status."
+            else:
+                customer_orders = list(orders_collection.find(
+                    {'customer_gmail': customer_email}
+                ).sort('created_at', -1).limit(5))
+
+                if not customer_orders:
+                    response = "I couldn't find any orders for your account yet. Once you place an order, ask me again and I'll show its status."
+                else:
+                    status_labels = {
+                        'pending': 'Pending',
+                        'scheduled': 'Scheduled',
+                        'payment_pending': 'Payment pending',
+                        'payment_confirmed': 'Payment confirmed',
+                        'production': 'In production',
+                        'delivered': 'Delivered',
+                        'cancelled': 'Cancelled'
+                    }
+                    order_lines = []
+                    for order in customer_orders:
+                        status = str(order.get('status') or 'pending').lower()
+                        if status == 'done':
+                            status_label = (
+                                'Ready for delivery'
+                                if order.get('method') == 'delivery'
+                                else 'Ready for pickup'
+                            )
+                        else:
+                            status_label = status_labels.get(status, status.replace('_', ' ').title())
+
+                        order_line = f"{order.get('order_id', 'Order')} — {status_label}"
+                        scheduled_date = order.get('scheduled_date')
+                        scheduled_time = order.get('scheduled_time')
+                        if scheduled_date:
+                            order_line += f" (scheduled {scheduled_date}"
+                            if scheduled_time:
+                                order_line += f" at {scheduled_time}"
+                            order_line += ')'
+                        order_lines.append(order_line)
+
+                    response = "Here are your latest order statuses:\n" + '\n'.join(
+                        f"• {order_line}" for order_line in order_lines
+                    ) + "\nYou can open My Orders for more details."
+
+            messages_collection.insert_one({
+                'customer_email': customer_email,
+                'type': 'bot',
+                'message': response,
+                'timestamp': datetime.now().isoformat()
+            })
+            return jsonify({'response': response})
+
         # Check if user is asking to see more variants from previous recommendation
         if lower_msg in ['more', 'show more', 'see more', 'more options', 'other options', 'next options', 'show additional items']:
             if session_id in chat_sessions and chat_sessions[session_id].get('last_recommendation'):
@@ -3218,6 +3582,22 @@ def get_conversations():
             'success': False,
             'message': f'Error fetching conversations: {str(e)}'
         })
+
+@app.route('/get-registered-customers', methods=['POST'])
+def get_registered_customers():
+    data = request.get_json(silent=True) or {}
+    owner_gmail = str(data.get('gmail', '')).strip().lower()
+    if not owner_gmail or not users_collection.find_one({'gmail': owner_gmail, 'role': 'owner'}):
+        return jsonify({'success': False, 'message': 'Owner access required'}), 403
+
+    customers = users_collection.find(
+        {'role': 'customer'},
+        {'_id': 0, 'gmail': 1}
+    ).sort('gmail', 1)
+    return jsonify({
+        'success': True,
+        'customers': [customer['gmail'] for customer in customers if customer.get('gmail')]
+    })
 
 @app.route('/mark-messages-read', methods=['POST'])
 def mark_messages_read():

@@ -1,6 +1,7 @@
 let currentUser = null;
 let products = [];
 let cart = [];
+let checkoutCartItems = [];
 let currentProduct = null;
 let currentPeriod = 'monthly';
 let dashboardInterval = null;
@@ -20,6 +21,8 @@ let checkoutData = {
     payment: null,
     subtotal: 0,
     deliveryFee: 0,
+    addressParts: null,
+    deliveryCoordinates: null,
     total: 0
 };
 
@@ -44,8 +47,213 @@ let notificationTracking = {
 let currentNotifications = [];
 
 const CURRENCY = '₱';
-const API_URL = ''
+const API_URL = 'http://localhost:8000';
 const DELIVERY_FEE = 50;
+const DELIVERY_INCLUDED_DISTANCE_KM = 10;
+const DELIVERY_SURCHARGE_PER_10KM = 20;
+const OWNER_DELIVERY_COORDINATES = { latitude: 14.27175, longitude: 121.39086111111111 };
+
+let systemDialogQueue = [];
+let activeSystemDialog = null;
+let systemDialogReturnFocus = null;
+let backgroundScrollLocked = false;
+let backgroundScrollPosition = { x: 0, y: 0 };
+
+function syncBackgroundScrollLock() {
+    const hasVisibleOverlay = document.body.classList.contains('system-alert-open')
+        || [...document.querySelectorAll('.modal, .notification-modal')].some(element => {
+            const style = getComputedStyle(element);
+            return style.display !== 'none' && style.visibility !== 'hidden';
+        });
+
+    if (hasVisibleOverlay === backgroundScrollLocked) return;
+
+    backgroundScrollLocked = hasVisibleOverlay;
+    if (hasVisibleOverlay) {
+        backgroundScrollPosition = { x: window.scrollX, y: window.scrollY };
+        document.documentElement.classList.add('modal-open');
+        document.body.classList.add('modal-open');
+        document.body.style.setProperty('--modal-scroll-top', `${-backgroundScrollPosition.y}px`);
+        document.body.style.setProperty('--modal-scroll-left', `${-backgroundScrollPosition.x}px`);
+        return;
+    }
+
+    document.documentElement.classList.remove('modal-open');
+    document.body.classList.remove('modal-open');
+    document.body.style.removeProperty('--modal-scroll-top');
+    document.body.style.removeProperty('--modal-scroll-left');
+    window.scrollTo(backgroundScrollPosition.x, backgroundScrollPosition.y);
+}
+
+function observeModalVisibility() {
+    const observer = new MutationObserver(syncBackgroundScrollLock);
+    observer.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class', 'style'],
+        subtree: true
+    });
+    syncBackgroundScrollLock();
+}
+
+if (document.body) {
+    observeModalVisibility();
+} else {
+    document.addEventListener('DOMContentLoaded', observeModalVisibility, { once: true });
+}
+
+function enqueuePinkSystemDialog(dialog) {
+    systemDialogQueue.push(dialog);
+    if (!activeSystemDialog) {
+        systemDialogReturnFocus = document.activeElement;
+        showNextPinkSystemDialog();
+    }
+}
+
+function showPinkSystemAlert(message) {
+    enqueuePinkSystemDialog({ type: 'alert', message: String(message ?? '') });
+}
+
+function showPinkSystemConfirm(message, confirmText = 'Continue') {
+    return new Promise(resolve => {
+        enqueuePinkSystemDialog({
+            type: 'confirm',
+            message: String(message ?? ''),
+            confirmText,
+            resolve
+        });
+    });
+}
+
+function showPinkSystemPrompt(message, defaultValue = '') {
+    return new Promise(resolve => {
+        enqueuePinkSystemDialog({
+            type: 'prompt',
+            message: String(message ?? ''),
+            defaultValue,
+            resolve
+        });
+    });
+}
+
+function showNextPinkSystemDialog() {
+    if (!systemDialogQueue.length) {
+        activeSystemDialog = null;
+        document.body.classList.remove('system-alert-open');
+        if (systemDialogReturnFocus?.isConnected) {
+            systemDialogReturnFocus.focus();
+        }
+        systemDialogReturnFocus = null;
+        return;
+    }
+
+    const currentDialog = systemDialogQueue.shift();
+    const overlay = document.createElement('div');
+    overlay.className = 'system-alert-overlay';
+
+    const dialog = document.createElement('section');
+    dialog.className = 'system-alert-dialog';
+    dialog.setAttribute('role', currentDialog.type === 'alert' ? 'alertdialog' : 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'system-alert-title');
+    dialog.setAttribute('aria-describedby', 'system-alert-message');
+    dialog.innerHTML = `
+        <div class="system-alert-header">
+            <span class="system-alert-icon" aria-hidden="true"><i class="fas ${currentDialog.type === 'alert' ? 'fa-bell' : 'fa-circle-question'}"></i></span>
+            <h2 id="system-alert-title">Juana's Ribbon</h2>
+        </div>
+        <div class="system-alert-body">
+            <p id="system-alert-message"></p>
+        </div>
+        <div class="system-alert-footer"></div>
+    `;
+    dialog.querySelector('#system-alert-message').textContent = currentDialog.message;
+
+    const body = dialog.querySelector('.system-alert-body');
+    const footer = dialog.querySelector('.system-alert-footer');
+    let focusTarget;
+
+    if (currentDialog.type === 'alert') {
+        const okButton = createPinkDialogButton('OK', 'system-alert-ok');
+        okButton.addEventListener('click', () => completePinkSystemDialog());
+        footer.appendChild(okButton);
+        focusTarget = okButton;
+    } else {
+        let promptInput = null;
+        if (currentDialog.type === 'prompt') {
+            promptInput = document.createElement('input');
+            promptInput.className = 'system-alert-input';
+            promptInput.type = 'text';
+            promptInput.value = currentDialog.defaultValue;
+            promptInput.setAttribute('aria-label', 'Reason');
+            body.appendChild(promptInput);
+        }
+
+        const cancelButton = createPinkDialogButton('Cancel', 'system-alert-cancel');
+        cancelButton.addEventListener('click', () => completePinkSystemDialog(
+            currentDialog.type === 'prompt' ? null : false
+        ));
+        const confirmButton = createPinkDialogButton(
+            currentDialog.type === 'prompt' ? 'Submit' : currentDialog.confirmText,
+            'system-alert-ok'
+        );
+        confirmButton.addEventListener('click', () => completePinkSystemDialog(
+            currentDialog.type === 'prompt' ? promptInput.value : true
+        ));
+        footer.append(cancelButton, confirmButton);
+        focusTarget = promptInput || confirmButton;
+
+        if (promptInput) {
+            promptInput.addEventListener('keydown', event => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    confirmButton.click();
+                }
+            });
+        }
+    }
+
+    overlay.appendChild(dialog);
+    overlay.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            completePinkSystemDialog(currentDialog.type === 'prompt' ? null : false);
+        } else if (event.key === 'Tab') {
+            const focusable = [...dialog.querySelectorAll('button, input')];
+            const currentIndex = focusable.indexOf(document.activeElement);
+            const nextIndex = event.shiftKey
+                ? (currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1)
+                : (currentIndex === focusable.length - 1 ? 0 : currentIndex + 1);
+            event.preventDefault();
+            focusable[nextIndex].focus();
+        }
+    });
+
+    activeSystemDialog = { overlay, currentDialog };
+    document.body.classList.add('system-alert-open');
+    document.body.appendChild(overlay);
+    focusTarget.focus();
+}
+
+function createPinkDialogButton(label, className) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.textContent = label;
+    return button;
+}
+
+function completePinkSystemDialog(result) {
+    if (!activeSystemDialog) return;
+    const { overlay, currentDialog } = activeSystemDialog;
+    overlay.remove();
+    activeSystemDialog = null;
+    if (currentDialog.resolve) {
+        currentDialog.resolve(result);
+    }
+    showNextPinkSystemDialog();
+}
+
+window.alert = showPinkSystemAlert;
 
 async function fetchProducts() {
     try {
@@ -159,6 +367,11 @@ function filterProducts() {
 }
 
 function showPage(pageId) {
+    if (pageId === 'profile' && currentUser?.role !== 'customer') {
+        pageId = currentUser?.role === 'owner' ? 'dashboard' : 'welcome';
+    }
+
+    closeMobileMenu();
     document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
     document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
 
@@ -516,6 +729,101 @@ function printCustomerReceiptModal() {
     }
 }
 
+async function saveReceiptToDevice(receiptElementId) {
+    const receipt = document.getElementById(receiptElementId);
+    if (!receipt) {
+        alert('Receipt is not available to save.');
+        return;
+    }
+
+    const receiptCopy = receipt.cloneNode(true);
+    receiptCopy.querySelectorAll('script,style,iframe,object,embed,svg,math,link,meta,form,input,button,img').forEach(element => {
+        element.remove();
+    });
+
+    const allowedTags = new Set(['DIV', 'H2', 'H4', 'P', 'STRONG', 'SPAN']);
+    receiptCopy.querySelectorAll('*').forEach(element => {
+        if (!allowedTags.has(element.tagName)) {
+            element.replaceWith(document.createTextNode(element.textContent || ''));
+            return;
+        }
+
+        [...element.attributes].forEach(attribute => {
+            if (attribute.name === 'class' || attribute.name === 'id') return;
+            if (attribute.name === 'style' && /^\s*display\s*:\s*none\s*;?\s*$/i.test(attribute.value)) return;
+            element.removeAttribute(attribute.name);
+        });
+    });
+
+    const orderId = receipt.querySelector('.receipt-details span')?.textContent.trim() || 'copy';
+    const safeOrderId = orderId.replace(/[^\w-]+/g, '-');
+    const fileName = `juanas-ribbon-receipt-${safeOrderId}.html`;
+    const receiptHtml = `<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Juana's Ribbon Receipt - ${safeOrderId}</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 24px 14px; background: #fff0f5; color: #333; font-family: Arial, sans-serif; }
+        .receipt-container { width: min(100%, 440px); margin: 0 auto; padding: 24px; border: 2px dashed #ffb6c1; border-radius: 15px; background: #fff; }
+        .receipt-header { margin-bottom: 15px; padding-bottom: 15px; border-bottom: 2px solid #ffe4e9; text-align: center; }
+        .receipt-header h2 { margin: 0 0 5px; color: #ff69b4; font-size: 1.5rem; }
+        .receipt-subtitle { margin: 0; color: #db7093; font-weight: 700; letter-spacing: 3px; }
+        .receipt-details { margin-bottom: 15px; font-size: .9rem; }
+        .receipt-details p { margin: 0 0 5px; }
+        .receipt-items { margin-bottom: 15px; padding: 15px 0; border-top: 1px solid #ffe4e9; border-bottom: 1px solid #ffe4e9; }
+        .receipt-items h4 { margin: 0 0 10px; color: #ff69b4; }
+        .receipt-item, .receipt-line { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: .9rem; }
+        .receipt-item-name { overflow-wrap: anywhere; }
+        .receipt-item-price { flex: 0 0 auto; color: #ff69b4; }
+        .receipt-line.total { margin-top: 5px; padding-top: 10px; border-top: 2px solid #ff69b4; color: #ff69b4; font-size: 1.1rem; font-weight: 700; }
+        .receipt-payment { margin-bottom: 15px; padding-top: 15px; border-top: 1px solid #ffe4e9; font-size: .9rem; }
+        .receipt-payment p { margin: 0 0 5px; }
+        .receipt-footer { color: #ff69b4; font-weight: 700; text-align: center; }
+        @media print { body { padding: 0; background: #fff; } .receipt-container { width: 100%; border: 1px solid #ffb6c1; } }
+    </style>
+</head>
+<body>${receiptCopy.outerHTML}</body>
+</html>`;
+
+    const file = typeof File === 'function'
+        ? new File([receiptHtml], fileName, { type: 'text/html' })
+        : null;
+
+    if (file && navigator.share && navigator.canShare) {
+        try {
+            if (navigator.canShare({ files: [file] })) {
+                await navigator.share({
+                    files: [file],
+                    title: `Juana's Ribbon Receipt - ${safeOrderId}`
+                });
+                return;
+            }
+        } catch (error) {
+            if (error.name === 'AbortError') return;
+            console.warn('Device share failed; trying receipt download instead:', error);
+        }
+    }
+
+    try {
+        const downloadUrl = URL.createObjectURL(new Blob([receiptHtml], { type: 'text/html;charset=utf-8' }));
+        const downloadLink = document.createElement('a');
+        downloadLink.href = downloadUrl;
+        downloadLink.download = fileName;
+        downloadLink.hidden = true;
+        document.body.appendChild(downloadLink);
+        downloadLink.click();
+        downloadLink.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
+        alert('Receipt copy downloaded. Check your device Downloads folder.');
+    } catch (error) {
+        console.error('Error saving receipt copy:', error);
+        alert('Could not save the receipt on this device. Please try Print Receipt and choose Save as PDF.');
+    }
+}
+
 function closeCustomerReceiptModal() {
     document.getElementById('customer-receipt-modal').classList.remove('active');
 }
@@ -537,8 +845,33 @@ function stopDashboardAutoRefresh() {
 }
 
 function toggleMobileMenu() {
-    document.querySelector('.main-nav').classList.toggle('active');
+    const navigation = document.querySelector('.main-nav');
+    if (!navigation) return;
+
+    const isOpen = navigation.classList.toggle('active');
+    const menuButton = document.querySelector('.mobile-menu-btn');
+    menuButton?.setAttribute('aria-expanded', String(isOpen));
+    menuButton?.setAttribute('aria-label', isOpen ? 'Close navigation menu' : 'Open navigation menu');
+    const icon = menuButton?.querySelector('i');
+    icon?.classList.toggle('fa-bars', !isOpen);
+    icon?.classList.toggle('fa-times', isOpen);
 }
+
+function closeMobileMenu() {
+    document.querySelector('.main-nav')?.classList.remove('active');
+    const menuButton = document.querySelector('.mobile-menu-btn');
+    menuButton?.setAttribute('aria-expanded', 'false');
+    menuButton?.setAttribute('aria-label', 'Open navigation menu');
+    const icon = menuButton?.querySelector('i');
+    icon?.classList.remove('fa-times');
+    icon?.classList.add('fa-bars');
+}
+
+document.querySelector('.main-nav')?.addEventListener('click', event => {
+    if (event.target instanceof Element && event.target.closest('.nav-btn')) {
+        closeMobileMenu();
+    }
+});
 
 // CUSTOMER LOGIN MODAL
 function showLoginModal() {
@@ -836,6 +1169,7 @@ function logout() {
 
     currentUser = null;
     cart = [];
+    checkoutCartItems = [];
     orderedProducts = [];
     removedProducts = [];
 
@@ -1100,11 +1434,24 @@ function addToCartFromModal() {
 
 
 function getCartItemsForOrder() {
-    return cart.map(item => ({
+    return getSelectedCartItems().map(item => ({
         name: item.name,
         quantity: item.quantity || 1,
         price: item.price
     }));
+}
+
+function getSelectedCartItems() {
+    return cart.filter(item => item.selected_for_order !== false);
+}
+
+function toggleCartItemSelection(index, selected) {
+    const item = cart[index];
+    if (!item) return;
+
+    item.selected_for_order = selected;
+    renderCart();
+    saveCart();
 }
 
 function updateCartBadge() {
@@ -1183,13 +1530,18 @@ function renderCart() {
     let subtotal = 0;
 
     cart.forEach((item, index) => {
-        subtotal += item.is_bundle ? item.total_price : item.price;
+        const selected = item.selected_for_order !== false;
+        if (selected) subtotal += item.is_bundle ? item.total_price : item.price;
         
         if (item.is_bundle) {
             const cartItem = document.createElement('div');
             cartItem.className = 'cart-item-bundle';
             cartItem.innerHTML = `
                 <div class="cart-item-bundle-header">
+                    <label class="cart-item-select">
+                        <input type="checkbox" ${selected ? 'checked' : ''} onchange="toggleCartItemSelection(${index}, this.checked)" aria-label="Select this item for order">
+                        <span>Select for order</span>
+                    </label>
                     <h4><i class="fas fa-gift"></i> ${item.details}</h4>
                     <button class="remove-item-btn" onclick="removeFromCart(${index})">
                         <i class="fas fa-trash"></i>
@@ -1212,6 +1564,10 @@ function renderCart() {
             const cartItem = document.createElement('div');
             cartItem.className = 'cart-item';
             cartItem.innerHTML = `
+                <label class="cart-item-select">
+                    <input type="checkbox" ${selected ? 'checked' : ''} onchange="toggleCartItemSelection(${index}, this.checked)" aria-label="Select this item for order">
+                    <span>Select for order</span>
+                </label>
                 <div class="cart-item-info">
                     <h4>${item.name}</h4>
                     <p>${item.details}</p>
@@ -1227,6 +1583,8 @@ function renderCart() {
 
     document.getElementById('cart-subtotal').textContent = `${CURRENCY}${subtotal}`;
     document.getElementById('cart-total').textContent = `${CURRENCY}${subtotal}`;
+    const checkoutButton = document.querySelector('#cart-summary .checkout-btn');
+    if (checkoutButton) checkoutButton.disabled = subtotal <= 0;
 }
 
 function removeFromCart(index) {
@@ -1356,6 +1714,8 @@ async function loadDashboardData(period) {
                     </button>`;
                     
                     const row = document.createElement('tr');
+                    row.dataset.orderStatus = order.status || '';
+                    row.dataset.orderDate = String(order.created_at || '').slice(0, 10);
                     row.innerHTML = `
                         <td><strong>${order.order_id}</strong></td>
                         <td>${order.customer_gmail}</td>
@@ -1368,6 +1728,9 @@ async function loadDashboardData(period) {
                     `;
                     tbody.appendChild(row);
                 });
+                if (tbody.id === 'simple-order-management-body') {
+                    filterSimpleOrderManagement();
+                }
             }
             
             const notificationBadge = document.getElementById('notification-badge');
@@ -2182,6 +2545,8 @@ async function loadSimpleOrderManagement() {
                 </button>`;
 
                 const row = document.createElement('tr');
+                row.dataset.orderStatus = order.status || '';
+                row.dataset.orderDate = String(order.created_at || '').slice(0, 10);
                 row.innerHTML = `
                     <td><strong>${order.order_id}</strong></td>
                     <td>${order.customer_gmail}</td>
@@ -2194,12 +2559,45 @@ async function loadSimpleOrderManagement() {
                 `;
                 tbody.appendChild(row);
             });
+            filterSimpleOrderManagement();
         } else {
             tbody.innerHTML = '<tr><td colspan="8" class="no-orders">No orders found</td></tr>';
         }
     } catch (error) {
         console.error('Error loading simple orders:', error);
         tbody.innerHTML = '<tr><td colspan="8" class="error">Error loading orders</td></tr>';
+    }
+}
+
+function filterSimpleOrderManagement() {
+    const tbody = document.getElementById('simple-order-management-body');
+    if (!tbody) return;
+
+    const rows = [...tbody.querySelectorAll('tr[data-order-status]')];
+    const searchTerm = (document.getElementById('simple-order-search')?.value || '').trim().toLowerCase();
+    const selectedStatus = document.getElementById('simple-order-status-filter')?.value || '';
+    const selectedDate = document.getElementById('simple-order-date-filter')?.value || '';
+    let visibleRows = 0;
+
+    rows.forEach(row => {
+        const matchesSearch = !searchTerm || row.textContent.toLowerCase().includes(searchTerm);
+        const matchesStatus = !selectedStatus || row.dataset.orderStatus === selectedStatus;
+        const matchesDate = !selectedDate || row.dataset.orderDate === selectedDate;
+        row.hidden = !(matchesSearch && matchesStatus && matchesDate);
+        if (!row.hidden) visibleRows++;
+    });
+
+    const emptyRow = tbody.querySelector('[data-filter-empty]');
+    if (!rows.length || visibleRows) {
+        emptyRow?.remove();
+        return;
+    }
+
+    if (!emptyRow) {
+        const row = document.createElement('tr');
+        row.dataset.filterEmpty = 'true';
+        row.innerHTML = '<td colspan="8" class="no-orders">No orders match these filters</td>';
+        tbody.appendChild(row);
     }
 }
 
@@ -2355,7 +2753,7 @@ function getReturnActions(req) {
 }
 
 async function approveReturnRequest(orderId) {
-    if (!confirm(`Approve return request for order ${orderId}?`)) {
+    if (!await showPinkSystemConfirm(`Approve return request for order ${orderId}?`, 'Approve')) {
         return;
     }
 
@@ -2385,8 +2783,8 @@ async function approveReturnRequest(orderId) {
     }
 }
 
-function showDisapproveReturnModal(orderId) {
-    const reason = prompt('Please provide a reason for disapproving this return request:');
+async function showDisapproveReturnModal(orderId) {
+    const reason = await showPinkSystemPrompt('Please provide a reason for disapproving this return request:');
     if (reason !== null && reason.trim() !== '') {
         disapproveReturnRequest(orderId, reason);
     }
@@ -2457,7 +2855,7 @@ async function confirmCancelOrder() {
 }
 
 async function markOrderReceived(orderId) {
-    if (!confirm('Confirm that you have received this order?')) {
+    if (!await showPinkSystemConfirm('Confirm that you have received this order?', 'Confirm received')) {
         return;
     }
 
@@ -2678,6 +3076,8 @@ function resetCheckoutModal() {
         payment: null,
         subtotal: 0,
         deliveryFee: 0,
+        addressParts: null,
+        deliveryCoordinates: null,
         total: 0
     };
     
@@ -2701,8 +3101,28 @@ function resetCheckoutModal() {
     const paymentReceiptFilename = document.getElementById('payment-receipt-filename');
     if (paymentReceiptFilename) paymentReceiptFilename.textContent = '';
     
-    const deliveryAddress = document.getElementById('delivery-address');
-    if (deliveryAddress) deliveryAddress.value = '';
+    [
+        'delivery-street',
+        'delivery-barangay',
+        'delivery-city-town',
+        'delivery-province',
+        'delivery-latitude',
+        'delivery-longitude'
+    ].forEach(id => {
+        const input = document.getElementById(id);
+        if (input) input.value = '';
+    });
+
+    const deliveryDistanceHelp = document.getElementById('delivery-distance-help');
+    if (deliveryDistanceHelp) {
+        deliveryDistanceHelp.textContent = 'The ₱50 base covers the first 10 km; each additional 10 km adds ₱20.';
+    }
+    const deliveryLocationStatus = document.getElementById('delivery-location-status');
+    if (deliveryLocationStatus) {
+        deliveryLocationStatus.textContent = 'Allow location access while at the delivery address. Location is only used to calculate the delivery fee.';
+    }
+    const checkoutStep2Validation = document.getElementById('checkout-step2-validation');
+    if (checkoutStep2Validation) checkoutStep2Validation.textContent = '';
     
     const orderDate = document.getElementById('order-date');
     if (orderDate) orderDate.value = '';
@@ -2764,7 +3184,7 @@ function resetCheckoutModal() {
 function initCheckout() {
     resetCheckoutModal();
     
-    const calculateSubtotal = () => cart.reduce((sum, item) => {
+    const calculateSubtotal = () => checkoutCartItems.reduce((sum, item) => {
         return sum + (item.is_bundle ? item.total_price : item.price);
     }, 0);
     
@@ -2775,14 +3195,26 @@ function initCheckout() {
 }
 
 function addValidationListeners() {
-    
-    const deliveryAddress = document.getElementById('delivery-address');
+    const deliveryAddressFieldIds = [
+        'delivery-street',
+        'delivery-barangay',
+        'delivery-city-town',
+        'delivery-province',
+        'delivery-latitude',
+        'delivery-longitude'
+    ];
     const deliveryTime = document.getElementById('order-time');
     const pickupTime = document.getElementById('order-time-pickup');
     
-    if (deliveryAddress) {
-        deliveryAddress.oninput = validateStep2;
-    }
+    deliveryAddressFieldIds.forEach(id => {
+        const input = document.getElementById(id);
+        if (input) {
+            input.oninput = () => {
+                updateDeliveryFee();
+                validateStep2();
+            };
+        }
+    });
     if (deliveryTime) {
         deliveryTime.onchange = validateStep2;
     }
@@ -2793,19 +3225,37 @@ function addValidationListeners() {
 
 function validateStep2() {
     const btn = document.getElementById('details-next-btn');
+    const feedback = document.getElementById('checkout-step2-validation');
+    let message = '';
+
     if (!checkoutData.method) {
-        btn.disabled = true;
-        return;
-    }
-    
-    if (checkoutData.method === 'delivery') {
-        const address = document.getElementById('delivery-address').value.trim();
+        message = 'Choose delivery or pickup to continue.';
+    } else if (checkoutData.method === 'delivery') {
+        const addressParts = getDeliveryAddressParts();
+        const coordinates = getDeliveryCoordinates();
+        const date = document.getElementById('order-date').value;
         const time = document.getElementById('order-time').value;
-        btn.disabled = !(address.length > 10 && time);
+        if (Object.values(addressParts).some(value => !value)) {
+            message = 'Complete the street, barangay, city/town, and province fields.';
+        } else if (!coordinates) {
+            message = 'Enter valid latitude and longitude coordinates for the delivery address.';
+        } else if (!date) {
+            message = 'Select a delivery date.';
+        } else if (!time) {
+            message = 'Select an available delivery time.';
+        }
     } else {
+        const date = document.getElementById('order-date-pickup').value;
         const time = document.getElementById('order-time-pickup').value;
-        btn.disabled = !time;
+        if (!date) {
+            message = 'Select a pickup date.';
+        } else if (!time) {
+            message = 'Select an available pickup time.';
+        }
     }
+
+    btn.disabled = Boolean(message);
+    if (feedback) feedback.textContent = message;
 }
 
 function selectDeliveryMethod(method) {
@@ -2816,19 +3266,124 @@ function selectDeliveryMethod(method) {
         document.getElementById('delivery-details').style.display = 'block';
         document.getElementById('pickup-details').style.display = 'none';
         checkoutData.deliveryFee = DELIVERY_FEE;
+        updateDeliveryFee();
     } else {
         document.getElementById('delivery-details').style.display = 'none';
         document.getElementById('pickup-details').style.display = 'block';
         checkoutData.deliveryFee = 0;
+        checkoutData.addressParts = null;
+        checkoutData.deliveryCoordinates = null;
+        updateCheckoutTotals();
     }
     
+    validateStep2();
+}
+
+function getDeliveryAddressParts() {
+    return {
+        street: document.getElementById('delivery-street')?.value.trim() || '',
+        barangay: document.getElementById('delivery-barangay')?.value.trim() || '',
+        city_town: document.getElementById('delivery-city-town')?.value.trim() || '',
+        province: document.getElementById('delivery-province')?.value.trim() || ''
+    };
+}
+
+function getDeliveryCoordinates() {
+    const latitudeInput = document.getElementById('delivery-latitude')?.value.trim();
+    const longitudeInput = document.getElementById('delivery-longitude')?.value.trim();
+    if (!latitudeInput || !longitudeInput) return null;
+
+    const latitude = Number(latitudeInput);
+    const longitude = Number(longitudeInput);
+    if (
+        !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180
+    ) {
+        return null;
+    }
+    return { latitude, longitude };
+}
+
+function calculateDeliveryDistanceKm(latitude, longitude) {
+    const radians = degrees => degrees * Math.PI / 180;
+    const originLatitude = radians(OWNER_DELIVERY_COORDINATES.latitude);
+    const destinationLatitude = radians(latitude);
+    const latitudeDelta = destinationLatitude - originLatitude;
+    const longitudeDelta = radians(longitude - OWNER_DELIVERY_COORDINATES.longitude);
+    const haversine =
+        Math.sin(latitudeDelta / 2) ** 2 +
+        Math.cos(originLatitude) * Math.cos(destinationLatitude) *
+        Math.sin(longitudeDelta / 2) ** 2;
+    const boundedHaversine = Math.min(1, haversine);
+    return 6371 * 2 * Math.atan2(Math.sqrt(boundedHaversine), Math.sqrt(1 - boundedHaversine));
+}
+
+function calculateDeliveryFee(distanceKm) {
+    const additionalBlocks = Math.ceil(
+        Math.max(0, (distanceKm - DELIVERY_INCLUDED_DISTANCE_KM) / DELIVERY_INCLUDED_DISTANCE_KM - 1e-9)
+    );
+    return DELIVERY_FEE + additionalBlocks * DELIVERY_SURCHARGE_PER_10KM;
+}
+
+function updateDeliveryFee() {
+    if (checkoutData.method !== 'delivery') return;
+
+    const coordinates = getDeliveryCoordinates();
+    const help = document.getElementById('delivery-distance-help');
+    if (coordinates) {
+        const distanceKm = calculateDeliveryDistanceKm(coordinates.latitude, coordinates.longitude);
+        checkoutData.deliveryFee = calculateDeliveryFee(distanceKm);
+        checkoutData.deliveryCoordinates = coordinates;
+        if (help) {
+            help.textContent = `Straight-line distance: ${distanceKm.toFixed(1)} km. Delivery fee: ${CURRENCY}${checkoutData.deliveryFee}.`;
+        }
+    } else {
+        checkoutData.deliveryFee = DELIVERY_FEE;
+        checkoutData.deliveryCoordinates = null;
+        if (help) {
+            help.textContent = 'The ₱50 base covers the first 10 km; each additional 10 km adds ₱20.';
+        }
+    }
     updateCheckoutTotals();
-    
-    document.getElementById('details-next-btn').disabled = true;
+}
+
+function useCurrentDeliveryLocation() {
+    const button = document.querySelector('.location-button');
+    const status = document.getElementById('delivery-location-status');
+    if (!navigator.geolocation) {
+        status.textContent = 'Location is not available in this browser. Enter coordinates manually instead.';
+        return;
+    }
+
+    button.disabled = true;
+    status.textContent = 'Getting your location...';
+    navigator.geolocation.getCurrentPosition(position => {
+        const latitudeInput = document.getElementById('delivery-latitude');
+        const longitudeInput = document.getElementById('delivery-longitude');
+        latitudeInput.value = position.coords.latitude.toFixed(6);
+        longitudeInput.value = position.coords.longitude.toFixed(6);
+        latitudeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        longitudeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        status.textContent = 'Location found. Confirm this is the delivery address; if not, enter its coordinates manually.';
+        button.disabled = false;
+    }, error => {
+        if (error.code === 1) {
+            status.textContent = 'Location access was denied. Allow access in browser settings or enter coordinates manually.';
+        } else if (error.code === 2) {
+            status.textContent = 'Your location could not be found. Try again or enter coordinates manually.';
+        } else {
+            status.textContent = 'Location request timed out. Try again or enter coordinates manually.';
+        }
+        button.disabled = false;
+    }, {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 15000
+    });
 }
 
 function updateCheckoutTotals() {
-    checkoutData.subtotal = cart.reduce((sum, item) => {
+    checkoutData.subtotal = checkoutCartItems.reduce((sum, item) => {
         return sum + (item.is_bundle ? item.total_price : item.price);
     }, 0);
     checkoutData.total = checkoutData.subtotal + checkoutData.deliveryFee;
@@ -2855,7 +3410,7 @@ function goToCheckoutStep2() {
     const cartItemsContainer = document.getElementById('checkout-cart-items');
     cartItemsContainer.innerHTML = '';
     
-    cart.forEach(item => {
+    checkoutCartItems.forEach(item => {
         const div = document.createElement('div');
         div.className = 'checkout-cart-item';
         
@@ -2883,6 +3438,7 @@ function goToCheckoutStep2() {
     
     updateCheckoutTotals();
     showCheckoutStep(2);
+    validateStep2();
 }
 
 function goToCheckoutStep1() {
@@ -2892,12 +3448,24 @@ function goToCheckoutStep1() {
 function goToCheckoutStep3() {
     
     if (checkoutData.method === 'delivery') {
-        checkoutData.address = document.getElementById('delivery-address').value.trim();
+        checkoutData.addressParts = getDeliveryAddressParts();
+        checkoutData.deliveryCoordinates = getDeliveryCoordinates();
+        checkoutData.address = [
+            checkoutData.addressParts.street,
+            `Brgy. ${checkoutData.addressParts.barangay}`,
+            checkoutData.addressParts.city_town,
+            checkoutData.addressParts.province
+        ].join(', ');
         checkoutData.date = document.getElementById('order-date').value;
         checkoutData.time = document.getElementById('order-time').value;
         
-        if (!checkoutData.address) {
-            alert('Please enter your delivery address');
+        if (Object.values(checkoutData.addressParts).some(value => !value)) {
+            alert('Please complete the street, barangay, city/town, and province fields.');
+            return;
+        }
+
+        if (!checkoutData.deliveryCoordinates) {
+            alert('Please enter valid delivery latitude and longitude coordinates.');
             return;
         }
         
@@ -2978,7 +3546,7 @@ async function processOrder() {
     
     const order = {
         customer_gmail: currentUser.gmail,
-        items: cart.map(item => {
+        items: checkoutCartItems.map(item => {
             if (item.is_bundle) {
                 return item.items.map(bundleItem => ({
                     name: bundleItem.name,
@@ -3006,9 +3574,11 @@ async function processOrder() {
         total: checkoutData.total,
         method: checkoutData.method,
         address: checkoutData.address,
+        address_parts: checkoutData.addressParts,
+        delivery_coordinates: checkoutData.deliveryCoordinates,
         date: checkoutData.date,
         time: checkoutData.time,
-        bundle_designs: cart.filter(item => item.is_bundle && item.design_image).map(item => ({
+        bundle_designs: checkoutCartItems.filter(item => item.is_bundle && item.design_image).map(item => ({
             bundle_id: item.bundle_id,
             image: item.design_image
         })),
@@ -3141,7 +3711,7 @@ function robustPopulateReceiptFromLocalData(order_id) {
         order_id: order_id,
         date: new Date().toLocaleString(),
         customer: currentUser?.gmail || 'Customer',
-        items: cart.map(item => ({
+        items: checkoutCartItems.map(item => ({
             name: item.name,
             details: item.details,
             color: item.color,
@@ -3229,7 +3799,7 @@ function populateReceiptFromLocalData(order_id, date) {
     const itemsList = document.getElementById('receipt-items-list');
     itemsList.innerHTML = '';
     
-    if (cart.length === 0) {
+    if (checkoutCartItems.length === 0) {
         const emptyDiv = document.createElement('div');
         emptyDiv.className = 'receipt-item';
         emptyDiv.innerHTML = '<span>No items in cart</span>';
@@ -3237,7 +3807,7 @@ function populateReceiptFromLocalData(order_id, date) {
         return;
     }
     
-    cart.forEach(item => {
+    checkoutCartItems.forEach(item => {
         const div = document.createElement('div');
         
         if (item.is_bundle && item.items) {
@@ -3282,8 +3852,11 @@ function printReceipt() {
 }
 
 function finishOrder() {
-    cart = [];
+    const completedItems = new Set(checkoutCartItems);
+    cart = cart.filter(item => !completedItems.has(item));
+    checkoutCartItems = [];
     updateCartBadge();
+    renderCart();
     saveCart(); 
     resetCheckoutModal();
     closeCheckoutModal();
@@ -3341,6 +3914,12 @@ function checkout() {
     
     if (cart.length === 0) {
         alert('Your cart is empty');
+        return;
+    }
+
+    checkoutCartItems = getSelectedCartItems();
+    if (checkoutCartItems.length === 0) {
+        alert('Select at least one item to continue');
         return;
     }
     
@@ -3909,19 +4488,21 @@ function closeProductManagementModal() {
 }
 
 function switchProductManagementTab(tab) {
-    document.getElementById('pm-tab-manage').classList.remove('active');
-    document.getElementById('pm-tab-add').classList.remove('active');
-    document.getElementById('pm-tab-categories').classList.remove('active');
-    document.getElementById('pm-manage-tab').classList.remove('active');
-    document.getElementById('pm-add-tab').classList.remove('active');
-    document.getElementById('pm-categories-tab').classList.remove('active');
-    
+    document.querySelectorAll('.product-management-tabs .tab-btn').forEach(button => {
+        button.classList.remove('active');
+    });
+    document.querySelectorAll('.pm-tab-content').forEach(content => {
+        content.classList.remove('active');
+    });
+
     document.getElementById(`pm-tab-${tab}`).classList.add('active');
     document.getElementById(`pm-${tab}-tab`).classList.add('active');
     
     
     if (tab === 'categories' || tab === 'add') {
         loadCategoriesForManagement();
+    } else if (tab === 'archive') {
+        loadProductArchive();
     }
 }
 
@@ -4159,7 +4740,10 @@ async function addNewProduct() {
 }
 
 async function deleteProduct(productName) {
-    if (!confirm(`Are you sure you want to delete "${productName}"? This action cannot be undone.`)) {
+    if (!await showPinkSystemConfirm(
+        `Move "${productName}" to the archive? You can restore it or permanently delete it from the Archive tab.`,
+        'Move to archive'
+    )) {
         return;
     }
     
@@ -4172,7 +4756,7 @@ async function deleteProduct(productName) {
         const data = await response.json();
         
         if (data.success) {
-            alert('Product deleted successfully!');
+            alert('Product moved to archive.');
             loadProductManagementData();
             loadDashboardData(currentPeriod);
             fetchProducts();
@@ -4304,7 +4888,10 @@ async function addVariant() {
 }
 
 async function removeVariant(variantName) {
-    if (!confirm(`Are you sure you want to remove "${variantName}"? This will also remove it from inventory.`)) {
+    if (!await showPinkSystemConfirm(
+        `Move "${variantName}" to the archive? You can restore it or permanently delete it from the Archive tab.`,
+        'Move to archive'
+    )) {
         return;
     }
     
@@ -4323,7 +4910,7 @@ async function removeVariant(variantName) {
         const data = await response.json();
         
         if (data.success) {
-            alert(`${variantType === 'color' ? 'Color' : 'Flavor'} removed successfully!`);
+            alert(`${variantType === 'color' ? 'Color' : 'Flavor'} moved to archive.`);
             loadVariantsForProduct(currentVariantProduct, variantType);
             loadProductManagementData();
             loadDashboardData(currentPeriod);
@@ -4498,7 +5085,10 @@ async function addNewCategory() {
 
 
 async function deleteCategory(categoryName) {
-    if (!confirm(`Are you sure you want to delete "${categoryName}"? This cannot be undone.`)) {
+    if (!await showPinkSystemConfirm(
+        `Move "${categoryName}" to the archive? You can restore it or permanently delete it from the Archive tab.`,
+        'Move to archive'
+    )) {
         return;
     }
     
@@ -4511,7 +5101,7 @@ async function deleteCategory(categoryName) {
         const data = await response.json();
         
         if (data.success) {
-            alert('Category deleted successfully!');
+            alert('Category moved to archive.');
             loadCategoriesForManagement();
         } else {
             alert(data.message || 'Failed to delete category');
@@ -4519,6 +5109,137 @@ async function deleteCategory(categoryName) {
     } catch (error) {
         console.error('Error deleting category:', error);
         alert('Failed to delete category');
+    }
+}
+
+async function loadProductArchive() {
+    const container = document.getElementById('pm-archive-list');
+    if (!container) return;
+
+    container.innerHTML = '<div class="empty-notifications"><p>Loading archive...</p></div>';
+    try {
+        const response = await fetch(`${API_URL}/get-product-archive`);
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || 'Failed to load archive');
+        }
+        renderProductArchive(data.items || []);
+    } catch (error) {
+        console.error('Error loading product archive:', error);
+        container.innerHTML = '<div class="empty-notifications"><p>Could not load the archive. Please try again.</p></div>';
+    }
+}
+
+function renderProductArchive(items) {
+    const container = document.getElementById('pm-archive-list');
+    container.innerHTML = '';
+
+    if (items.length === 0) {
+        container.innerHTML = '<div class="empty-notifications"><p>The archive is empty</p></div>';
+        return;
+    }
+
+    items.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'archive-item';
+
+        const info = document.createElement('div');
+        info.className = 'archive-item-info';
+
+        const title = document.createElement('strong');
+        title.textContent = item.entity_type === 'variant'
+            ? `${item.name} (${item.product_name})`
+            : item.name;
+
+        const details = document.createElement('small');
+        const typeLabel = item.entity_type.charAt(0).toUpperCase() + item.entity_type.slice(1);
+        const archivedDate = item.archived_at
+            ? new Date(item.archived_at).toLocaleDateString()
+            : '';
+        details.textContent = [
+            typeLabel,
+            item.variant_type,
+            item.category ? `Category: ${item.category}` : '',
+            archivedDate ? `Archived ${archivedDate}` : ''
+        ].filter(Boolean).join(' · ');
+
+        info.append(title, details);
+
+        const actions = document.createElement('div');
+        actions.className = 'archive-item-actions';
+
+        const restoreButton = document.createElement('button');
+        restoreButton.className = 'archive-restore-btn';
+        restoreButton.innerHTML = '<i class="fas fa-rotate-left"></i> Restore';
+        restoreButton.addEventListener('click', () => restoreArchivedItem(item));
+
+        const deleteButton = document.createElement('button');
+        deleteButton.className = 'archive-delete-btn';
+        deleteButton.innerHTML = '<i class="fas fa-trash"></i> Delete permanently';
+        deleteButton.addEventListener('click', () => permanentlyDeleteArchivedItem(item));
+
+        actions.append(restoreButton, deleteButton);
+        row.append(info, actions);
+        container.appendChild(row);
+    });
+}
+
+async function refreshProductManagementAfterArchiveChange() {
+    await Promise.all([
+        loadProductManagementData(),
+        loadCategoriesForManagement(),
+        loadProductArchive()
+    ]);
+    loadDashboardData(currentPeriod);
+    fetchProducts();
+}
+
+async function restoreArchivedItem(item) {
+    try {
+        const response = await fetch(`${API_URL}/restore-archived-item`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ archive_id: item.archive_id })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            alert(data.message || 'Failed to restore archive item');
+            return;
+        }
+
+        alert(data.message || 'Item restored successfully.');
+        await refreshProductManagementAfterArchiveChange();
+    } catch (error) {
+        console.error('Error restoring archive item:', error);
+        alert('Failed to restore archive item');
+    }
+}
+
+async function permanentlyDeleteArchivedItem(item) {
+    if (!await showPinkSystemConfirm(
+        `Permanently delete "${item.name}" from the archive? This cannot be undone.`,
+        'Delete permanently'
+    )) {
+        return;
+    }
+
+    try {
+        const response = await fetch(`${API_URL}/delete-archived-item`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ archive_id: item.archive_id })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            alert(data.message || 'Failed to permanently delete archive item');
+            return;
+        }
+
+        alert(data.message || 'Archive item permanently deleted.');
+        await refreshProductManagementAfterArchiveChange();
+    } catch (error) {
+        console.error('Error permanently deleting archive item:', error);
+        alert('Failed to permanently delete archive item');
     }
 }
 
@@ -5190,12 +5911,17 @@ async function openMessagesModal() {
     }
     
     document.getElementById('messages-modal').style.display = 'flex';
+    const isOwner = currentUser.role === 'owner';
+    document.getElementById('manual-conversation-form').style.display = isOwner ? 'none' : 'flex';
+    document.getElementById('customer-owner-message').style.display = isOwner ? 'none' : 'block';
+    document.getElementById('owner-customer-picker').style.display = isOwner ? 'flex' : 'none';
+    if (isOwner) await loadRegisteredCustomerGmails();
     await loadConversations();
 }
 
 function closeMessagesModal() {
     document.getElementById('messages-modal').style.display = 'none';
-    currentChatUser = null;
+    backToConversations();
     clearMessageImage();
 }
 
@@ -5246,6 +5972,57 @@ async function loadConversations() {
     }
 }
 
+async function loadRegisteredCustomerGmails() {
+    if (!currentUser || currentUser.role !== 'owner') return;
+
+    const customerSelect = document.getElementById('owner-customer-select');
+    customerSelect.innerHTML = '<option value="">Loading customers...</option>';
+    customerSelect.disabled = true;
+
+    try {
+        const response = await fetch(`${API_URL}/get-registered-customers`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ gmail: currentUser.gmail })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || 'Unable to load registered customers');
+        }
+
+        customerSelect.innerHTML = '<option value="">Select customer Gmail</option>';
+        data.customers.forEach(gmail => {
+            const option = document.createElement('option');
+            option.value = gmail;
+            option.textContent = gmail;
+            customerSelect.appendChild(option);
+        });
+        if (data.customers.length === 0) {
+            customerSelect.innerHTML = '<option value="">No registered customers found</option>';
+        }
+    } catch (error) {
+        console.error('Error loading registered customers:', error);
+        customerSelect.innerHTML = '<option value="">Could not load customers</option>';
+        alert('Could not load registered customer emails. Please try again.');
+    } finally {
+        customerSelect.disabled = false;
+    }
+}
+
+async function startOwnerCustomerChat() {
+    if (!currentUser || currentUser.role !== 'owner') return;
+
+    const customerSelect = document.getElementById('owner-customer-select');
+    const customerGmail = customerSelect.value;
+    if (!customerGmail) {
+        alert('Please select a customer Gmail');
+        return;
+    }
+
+    customerSelect.value = '';
+    await openChat(customerGmail);
+}
+
 async function openChat(otherUser) {
     currentChatUser = otherUser;
     clearMessageImage();
@@ -5266,6 +6043,8 @@ function backToConversations() {
     document.getElementById('messages-chat').style.display = 'none';
     const emailInput = document.getElementById('new-conversation-email');
     if (emailInput) emailInput.value = '';
+    const customerSelect = document.getElementById('owner-customer-select');
+    if (customerSelect) customerSelect.value = '';
 }
 
 async function startNewConversation() {
@@ -5296,7 +6075,10 @@ async function startNewConversation() {
         const data = await response.json();
         
         if (data.success && !data.exists) {
-            const proceed = confirm(`Warning: ${email} is not registered in our system. They won't see your messages until they sign up. Start conversation anyway?`);
+            const proceed = await showPinkSystemConfirm(
+                `Warning: ${email} is not registered in our system. They won't see your messages until they sign up. Start conversation anyway?`,
+                'Start conversation'
+            );
             if (!proceed) return;
         }
         
@@ -5602,7 +6384,7 @@ function triggerProfileImageUpload() {
     document.getElementById('profile-image-input').click();
 }
 
-function previewProfileImage(event) {
+async function previewProfileImage(event) {
     const file = event.target.files[0];
     if (file) {
         const reader = new FileReader();
@@ -5612,8 +6394,8 @@ function previewProfileImage(event) {
         reader.readAsDataURL(file);
         
         // Show confirmation to save
-        if (confirm('Update your profile picture?')) {
-            saveProfileImage(file);
+        if (await showPinkSystemConfirm('Update your profile picture?', 'Update picture')) {
+            await saveProfileImage(file);
         }
     }
 }

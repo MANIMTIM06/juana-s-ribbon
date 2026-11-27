@@ -48,7 +48,7 @@
                     <button class="nav-btn owner-only" id="dashboard-btn" onclick="showPage('dashboard')" style="display:none;">
                         <i class="fas fa-chart-line"></i> Dashboard
                     </button>
-                    <button class="nav-btn user-info" id="user-info-btn" data-page="profile" onclick="showPage('profile')" style="display:none;" title="View Profile">
+                    <button class="nav-btn user-info customer-only" id="user-info-btn" data-page="profile" onclick="showPage('profile')" style="display:none;" title="View Profile">
                         <img id="nav-profile-image" src="/static/images/default-avatar.svg" alt="Profile" style="width:32px; height:32px; border-radius:50%; object-fit:cover;">
                         <span id="user-gmail"></span>
                     </button>
@@ -62,7 +62,7 @@
                         <i class="fas fa-sign-out-alt"></i> Logout
                     </button>
                 </nav>
-                <button class="mobile-menu-btn" onclick="toggleMobileMenu()">
+                <button class="mobile-menu-btn" onclick="toggleMobileMenu()" aria-expanded="false" aria-label="Open navigation menu">
                     <i class="fas fa-bars"></i>
                 </button>
             </div>
@@ -227,7 +227,7 @@
                         </div>
                         <div class="status-info">
                             <span class="status-count" id="return-count">0</span>
-                            <span class="status-label">Return/Refund</span>
+                            <span class="status-label">Refund</span>
                         </div>
                     </button>
                     <button class="status-header cancelled-header" onclick="filterOrdersByStatus('cancelled')">
@@ -444,6 +444,21 @@
                 <div class="simple-order-management orders-table-container">
 <h3><i class="fas fa-clipboard-list"></i> Order Management <button class="open-order-mgmt-btn" onclick="loadSimpleOrderManagement()">Refresh Orders</button></h3>
 
+                    <div class="simple-order-management-search">
+                        <input type="search" id="simple-order-search" placeholder="Search order ID, customer, or item..." aria-label="Search orders" oninput="filterSimpleOrderManagement()">
+                        <select id="simple-order-status-filter" aria-label="Filter orders by status" onchange="filterSimpleOrderManagement()">
+                            <option value="">All statuses</option>
+                            <option value="pending">Pending</option>
+                            <option value="scheduled">Scheduled</option>
+                            <option value="payment_pending">Payment Pending</option>
+                            <option value="payment_confirmed">Payment Confirmed</option>
+                            <option value="production">In Production</option>
+                            <option value="done">Done</option>
+                            <option value="delivered">Delivered</option>
+                            <option value="cancelled">Cancelled</option>
+                        </select>
+                        <input type="date" id="simple-order-date-filter" aria-label="Filter orders by order date" title="Filter by order date" onchange="filterSimpleOrderManagement()">
+                    </div>
                     <div class="simple-order-table-scroll">
                         <table class="orders-table simple-order-table">
                             <thead>
@@ -454,7 +469,7 @@
                                     <th>Total</th>
                                     <th>Payment</th>
                                     <th>Status</th>
-                                    <th>Date</th>
+                                    <th>Order Date</th>
                                     <th>Actions</th>
                                 </tr>
                             </thead>
@@ -850,7 +865,7 @@
                                 <div class="method-card">
                                     <i class="fas fa-shipping-fast"></i>
                                     <span>Delivery</span>
-                                    <small>+₱50 delivery fee</small>
+                                    <small>₱50 for the first 10 km, then ₱20 per additional 10 km</small>
                                 </div>
                             </label>
                             <label class="method-option">
@@ -871,13 +886,47 @@
                     <div class="checkout-step-content" id="checkout-step-2">
                         <div id="delivery-details" style="display:none;">
                             <h4>Delivery Details</h4>
-                            <div class="form-group">
-                                <label>Delivery Address</label>
-                                <textarea id="delivery-address" placeholder="Enter your complete delivery address" rows="3"></textarea>
+                            <div class="delivery-address-fields">
+                                <div class="form-group">
+                                    <label for="delivery-street">House / Street / Landmark</label>
+                                    <input type="text" id="delivery-street" placeholder="House number, street, or landmark">
+                                </div>
+                                <div class="form-group">
+                                    <label for="delivery-barangay">Barangay</label>
+                                    <input type="text" id="delivery-barangay" placeholder="Enter barangay">
+                                </div>
+                                <div class="form-group">
+                                    <label for="delivery-city-town">City / Town (Municipality)</label>
+                                    <input type="text" id="delivery-city-town" placeholder="Enter city or municipality">
+                                </div>
+                                <div class="form-group">
+                                    <label for="delivery-province">Province</label>
+                                    <input type="text" id="delivery-province" placeholder="Enter province">
+                                </div>
                             </div>
+                            <div class="delivery-location-picker">
+                                <button type="button" class="location-button" onclick="useCurrentDeliveryLocation()">
+                                    <i class="fas fa-location-crosshairs"></i> Use my current location
+                                </button>
+                                <small id="delivery-location-status" role="status" aria-live="polite">Allow location access while at the delivery address. Location is only used to calculate the delivery fee.</small>
+                            </div>
+                            <details class="manual-coordinate-entry">
+                                <summary>Enter coordinates manually instead</summary>
+                                <div class="delivery-coordinate-fields">
+                                    <div class="form-group">
+                                        <label for="delivery-latitude">Delivery Latitude</label>
+                                        <input type="number" id="delivery-latitude" min="-90" max="90" step="any" placeholder="e.g. 14.27175">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="delivery-longitude">Delivery Longitude</label>
+                                        <input type="number" id="delivery-longitude" min="-180" max="180" step="any" placeholder="e.g. 121.39086">
+                                    </div>
+                                </div>
+                            </details>
+                            <small id="delivery-distance-help" class="delivery-distance-help">The ₱50 base covers the first 10 km; each additional 10 km adds ₱20.</small>
                             <div class="form-group">
                                 <label>Select Date</label>
-                                <input type="date" id="order-date" onchange="loadAvailableSlots()">
+                                <input type="date" id="order-date" onchange="loadAvailableSlots(); validateStep2()">
                             </div>
                             <div class="form-group">
                                 <label>Select Time</label>
@@ -888,9 +937,13 @@
                         </div>
                         <div id="pickup-details" style="display:none;">
                             <h4>Pickup Details</h4>
+                            <p class="pickup-location-note">
+                                Pickup location: Bagumbayan, Sta Cruz, Philippines, 4009.
+                                <a href="https://www.google.com/maps/search/?api=1&amp;query=14.27175%2C121.39086111111111" target="_blank" rel="noopener noreferrer">Find our location on Google Maps</a>
+                            </p>
                             <div class="form-group">
                                 <label>Select Date</label>
-                                <input type="date" id="order-date-pickup" onchange="loadAvailableSlotsPickup()">
+                                <input type="date" id="order-date-pickup" onchange="loadAvailableSlotsPickup(); validateStep2()">
                             </div>
                             <div class="form-group">
                                 <label>Select Time</label>
@@ -920,6 +973,7 @@
                                 Continue <i class="fas fa-arrow-right"></i>
                             </button>
                         </div>
+                        <p id="checkout-step2-validation" class="checkout-validation-message" role="status" aria-live="polite"></p>
                     </div>
 
                     
@@ -1017,6 +1071,9 @@
                             <button class="submit-btn" onclick="printReceipt()">
                                 <i class="fas fa-print"></i> Print Receipt
                             </button>
+                            <button class="submit-btn save-receipt-btn" onclick="saveReceiptToDevice('receipt')">
+                                <i class="fas fa-download"></i> Save to Device
+                            </button>
                             <button class="back-btn" onclick="finishOrder()">
                                 Done <i class="fas fa-check"></i>
                             </button>
@@ -1075,6 +1132,9 @@
                     <div class="receipt-actions">
                         <button class="submit-btn" onclick="printCustomerReceiptModal()">
                             <i class="fas fa-print"></i> Print Receipt
+                        </button>
+                        <button class="submit-btn save-receipt-btn" onclick="saveReceiptToDevice('customer-receipt')">
+                            <i class="fas fa-download"></i> Save to Device
                         </button>
                         <button class="back-btn" onclick="closeCustomerReceiptModal()">
                             Close
@@ -1167,6 +1227,9 @@
                         </button>
                         <button class="tab-btn" onclick="switchProductManagementTab('categories')" id="pm-tab-categories">
                             <i class="fas fa-tags"></i> Manage Categories
+                        </button>
+                        <button class="tab-btn" onclick="switchProductManagementTab('archive')" id="pm-tab-archive">
+                            <i class="fas fa-box-archive"></i> Archive
                         </button>
                     </div>
                     
@@ -1271,6 +1334,11 @@
                         </div>
                         <div class="categories-list" id="categories-list" style="margin-top: 20px; max-height: 300px; overflow-y: auto;">
                         </div>
+                    </div>
+
+                    <div id="pm-archive-tab" class="pm-tab-content">
+                        <p class="archive-help">Restore archived products, variants, or categories, or permanently delete them.</p>
+                        <div class="pm-archive-list" id="pm-archive-list"></div>
                     </div>
 
                 </div>
@@ -1516,13 +1584,22 @@
                     <div class="conversations-list" id="conversations-list">
                         <div class="new-conversation-section">
                             <h4><i class="fas fa-plus-circle"></i> New Conversation</h4>
-                            <div class="new-conversation-form">
+                            <div class="new-conversation-form" id="manual-conversation-form">
                                 <input type="email" id="new-conversation-email" placeholder="Enter @gmail.com address...">
                                 <button onclick="startNewConversation()" class="start-chat-btn">
                                     <i class="fas fa-paper-plane"></i> Start Chat
                                 </button>
                             </div>
-                            <div class="owner-message-section">
+                            <div class="owner-customer-picker" id="owner-customer-picker" style="display:none;">
+                                <label for="owner-customer-select">Choose a registered customer</label>
+                                <select id="owner-customer-select">
+                                    <option value="">Select customer Gmail</option>
+                                </select>
+                                <button onclick="startOwnerCustomerChat()" class="start-chat-btn">
+                                    <i class="fas fa-paper-plane"></i> Start Chat
+                                </button>
+                            </div>
+                            <div class="owner-message-section" id="customer-owner-message">
                                 <p class="divider">or</p>
                                 <button onclick="messageOwner()" class="message-owner-btn">
                                     <i class="fas fa-star"></i> Message Owner

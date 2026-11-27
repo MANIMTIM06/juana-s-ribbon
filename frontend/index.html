@@ -1060,7 +1060,7 @@
                             </div>
                             <div class="receipt-payment">
                                 <p><strong>PAYMENT:</strong> <span id="receipt-payment"></span></p>
-                                <p id="receipt-delivery-info"><strong>Delivery:</strong> <span id="receipt-address"></span></p>
+                                <p id="receipt-delivery-info"><strong>Delivery:</strong> <a id="receipt-address"></a></p>
                                 <p id="receipt-time-info"><strong>Time:</strong> <span id="receipt-time"></span></p>
                             </div>
                             <div class="receipt-footer">
@@ -1122,7 +1122,7 @@
                             <p><strong>PAYMENT:</strong> <span id="customer-receipt-payment"></span></p>
                         </div>
                         <div class="receipt-delivery-info" id="customer-receipt-delivery-info" style="display:none;">
-                            <p><strong>Address:</strong> <span id="customer-receipt-address"></span></p>
+                            <p><strong>Address:</strong> <a id="customer-receipt-address"></a></p>
                             <p id="customer-receipt-time-info"><strong>Delivery Time:</strong> <span id="customer-receipt-time"></span></p>
                         </div>
                         <div class="receipt-footer">
@@ -1641,7 +1641,8 @@
         </div>
     </div>
     
-    <script src="/frontend/static.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+    <script src="/frontend/static.js?v=cart-db-save-3"></script>
 </body>
 
 </html>

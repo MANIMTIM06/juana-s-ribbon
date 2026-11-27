@@ -47,7 +47,7 @@ let notificationTracking = {
 let currentNotifications = [];
 
 const CURRENCY = '₱';
-const API_URL = 'http://localhost:8000';
+const API_URL = '';
 const DELIVERY_FEE = 50;
 const DELIVERY_INCLUDED_DISTANCE_KM = 10;
 const DELIVERY_SURCHARGE_PER_10KM = 20;

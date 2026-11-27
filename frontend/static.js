@@ -1,6 +1,9 @@
 let currentUser = null;
 let products = [];
 let cart = [];
+let cartLoadedForGmail = null;
+let cartSaveQueue = Promise.resolve(true);
+let cartSaveQueueGmail = null;
 let checkoutCartItems = [];
 let currentProduct = null;
 let currentPeriod = 'monthly';
@@ -664,6 +667,22 @@ async function printCustomerReceipt(orderId) {
     }
 }
 
+function setReceiptAddressLink(selector, address) {
+    const link = document.getElementById(selector);
+    if (!link) return;
+
+    link.textContent = address || '';
+    if (address) {
+        link.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+    } else {
+        link.removeAttribute('href');
+        link.removeAttribute('target');
+        link.removeAttribute('rel');
+    }
+}
+
 function robustPopulateCustomerReceipt(data) {
     const safeSetText = (selector, value) => {
         const el = document.getElementById(selector);
@@ -678,7 +697,7 @@ function robustPopulateCustomerReceipt(data) {
     safeSetText('customer-receipt-order-id', data.order_id);
     safeSetText('customer-receipt-date', data.date);
     safeSetText('customer-receipt-customer', data.customer);
-    safeSetText('customer-receipt-address', data.address || '');
+    setReceiptAddressLink('customer-receipt-address', data.address || '');
     safeSetText('customer-receipt-time', data.time || '');
     
     
@@ -736,79 +755,44 @@ async function saveReceiptToDevice(receiptElementId) {
         return;
     }
 
-    const receiptCopy = receipt.cloneNode(true);
-    receiptCopy.querySelectorAll('script,style,iframe,object,embed,svg,math,link,meta,form,input,button,img').forEach(element => {
-        element.remove();
-    });
-
-    const allowedTags = new Set(['DIV', 'H2', 'H4', 'P', 'STRONG', 'SPAN']);
-    receiptCopy.querySelectorAll('*').forEach(element => {
-        if (!allowedTags.has(element.tagName)) {
-            element.replaceWith(document.createTextNode(element.textContent || ''));
-            return;
-        }
-
-        [...element.attributes].forEach(attribute => {
-            if (attribute.name === 'class' || attribute.name === 'id') return;
-            if (attribute.name === 'style' && /^\s*display\s*:\s*none\s*;?\s*$/i.test(attribute.value)) return;
-            element.removeAttribute(attribute.name);
-        });
-    });
-
     const orderId = receipt.querySelector('.receipt-details span')?.textContent.trim() || 'copy';
     const safeOrderId = orderId.replace(/[^\w-]+/g, '-');
-    const fileName = `juanas-ribbon-receipt-${safeOrderId}.html`;
-    const receiptHtml = `<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Juana's Ribbon Receipt - ${safeOrderId}</title>
-    <style>
-        * { box-sizing: border-box; }
-        body { margin: 0; padding: 24px 14px; background: #fff0f5; color: #333; font-family: Arial, sans-serif; }
-        .receipt-container { width: min(100%, 440px); margin: 0 auto; padding: 24px; border: 2px dashed #ffb6c1; border-radius: 15px; background: #fff; }
-        .receipt-header { margin-bottom: 15px; padding-bottom: 15px; border-bottom: 2px solid #ffe4e9; text-align: center; }
-        .receipt-header h2 { margin: 0 0 5px; color: #ff69b4; font-size: 1.5rem; }
-        .receipt-subtitle { margin: 0; color: #db7093; font-weight: 700; letter-spacing: 3px; }
-        .receipt-details { margin-bottom: 15px; font-size: .9rem; }
-        .receipt-details p { margin: 0 0 5px; }
-        .receipt-items { margin-bottom: 15px; padding: 15px 0; border-top: 1px solid #ffe4e9; border-bottom: 1px solid #ffe4e9; }
-        .receipt-items h4 { margin: 0 0 10px; color: #ff69b4; }
-        .receipt-item, .receipt-line { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: .9rem; }
-        .receipt-item-name { overflow-wrap: anywhere; }
-        .receipt-item-price { flex: 0 0 auto; color: #ff69b4; }
-        .receipt-line.total { margin-top: 5px; padding-top: 10px; border-top: 2px solid #ff69b4; color: #ff69b4; font-size: 1.1rem; font-weight: 700; }
-        .receipt-payment { margin-bottom: 15px; padding-top: 15px; border-top: 1px solid #ffe4e9; font-size: .9rem; }
-        .receipt-payment p { margin: 0 0 5px; }
-        .receipt-footer { color: #ff69b4; font-weight: 700; text-align: center; }
-        @media print { body { padding: 0; background: #fff; } .receipt-container { width: 100%; border: 1px solid #ffb6c1; } }
-    </style>
-</head>
-<body>${receiptCopy.outerHTML}</body>
-</html>`;
+    const fileName = `juanas-ribbon-receipt-${safeOrderId}.png`;
+    try {
+        if (typeof window.html2canvas !== 'function') {
+            throw new Error('Receipt image renderer is unavailable.');
+        }
 
-    const file = typeof File === 'function'
-        ? new File([receiptHtml], fileName, { type: 'text/html' })
-        : null;
+        const canvas = await window.html2canvas(receipt, {
+            backgroundColor: '#ffffff',
+            logging: false,
+            scale: Math.min(window.devicePixelRatio || 1, 3),
+            useCORS: true
+        });
+        const imageBlob = await new Promise((resolve, reject) => {
+            canvas.toBlob(blob => {
+                if (blob) resolve(blob);
+                else reject(new Error('Could not create receipt image.'));
+            }, 'image/png');
+        });
+        const imageFile = typeof File === 'function'
+            ? new File([imageBlob], fileName, { type: 'image/png' })
+            : null;
 
-    if (file && navigator.share && navigator.canShare) {
-        try {
-            if (navigator.canShare({ files: [file] })) {
+        if (imageFile && navigator.share && navigator.canShare?.({ files: [imageFile] })) {
+            try {
                 await navigator.share({
-                    files: [file],
+                    files: [imageFile],
                     title: `Juana's Ribbon Receipt - ${safeOrderId}`
                 });
                 return;
+            } catch (error) {
+                if (error.name === 'AbortError') return;
+                console.warn('Device sharing failed; downloading receipt image instead:', error);
             }
-        } catch (error) {
-            if (error.name === 'AbortError') return;
-            console.warn('Device share failed; trying receipt download instead:', error);
         }
-    }
 
-    try {
-        const downloadUrl = URL.createObjectURL(new Blob([receiptHtml], { type: 'text/html;charset=utf-8' }));
+        const downloadUrl = URL.createObjectURL(imageBlob);
         const downloadLink = document.createElement('a');
         downloadLink.href = downloadUrl;
         downloadLink.download = fileName;
@@ -817,10 +801,10 @@ async function saveReceiptToDevice(receiptElementId) {
         downloadLink.click();
         downloadLink.remove();
         window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
-        alert('Receipt copy downloaded. Check your device Downloads folder.');
+        alert('Receipt image downloaded. Check your device Downloads folder.');
     } catch (error) {
-        console.error('Error saving receipt copy:', error);
-        alert('Could not save the receipt on this device. Please try Print Receipt and choose Save as PDF.');
+        console.error('Error saving receipt image:', error);
+        alert('Could not save the receipt image. Please try again or use Print Receipt.');
     }
 }
 
@@ -1169,6 +1153,7 @@ function logout() {
 
     currentUser = null;
     cart = [];
+    cartLoadedForGmail = null;
     checkoutCartItems = [];
     orderedProducts = [];
     removedProducts = [];
@@ -1232,7 +1217,19 @@ function closeLogoutConfirmation() {
     document.getElementById('logout-confirmation-modal').classList.remove('active');
 }
 
-function confirmLogout() {
+async function confirmLogout() {
+    const gmail = currentUser?.gmail;
+    if (gmail) {
+        const shouldSaveCart = cart.length > 0 || cartLoadedForGmail === gmail;
+        const saveSucceeded = shouldSaveCart
+            ? await saveCart()
+            : (cartSaveQueueGmail === gmail ? await cartSaveQueue : true);
+        if (!saveSucceeded) {
+            alert('Could not save your cart to the database. You are still signed in; check your connection and try again.');
+            return;
+        }
+    }
+
     closeLogoutConfirmation();
     logout();
 }
@@ -1372,7 +1369,7 @@ function closeProductModal() {
     currentProduct = null;
 }
 
-function addToCartFromModal() {
+async function addToCartFromModal() {
     if (!currentUser) {
         alert('Please login to add items to cart');
         showLoginModal();
@@ -1427,9 +1424,13 @@ function addToCartFromModal() {
 
     cart.push(cartItem);
     updateCartBadge();
-    saveCart();
     closeProductModal();
-    alert('Item added to cart!');
+    const saved = await saveCart();
+    if (!saved) {
+        alert('Could not save your cart to the database. The item remains in this session; keep the page open and try again.');
+        return;
+    }
+    alert('Item added to cart and saved to your account!');
 }
 
 
@@ -1460,52 +1461,73 @@ function updateCartBadge() {
 
 async function loadCart() {
     if (!currentUser || !currentUser.gmail) return;
-    
+
+    const gmail = currentUser.gmail;
+    const startLogoutVersion = logoutVersion;
+
     try {
         const response = await fetch(`${API_URL}/load-cart`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ gmail: currentUser.gmail })
+            body: JSON.stringify({ gmail })
         });
+        if (!response.ok) {
+            throw new Error(`Cart load failed with HTTP ${response.status}`);
+        }
+
         const data = await response.json();
-        
-        if (data.success && data.cart && data.cart.length > 0) {
-            cart = data.cart;
-           
-            if (orderedProducts.length > 0) {
-                cart = cart.filter(item => !orderedProducts.includes(item.name));
-            }
-            updateCartBadge();
+        if (logoutVersion !== startLogoutVersion || currentUser?.gmail !== gmail) return;
+        if (!data.success) {
+            throw new Error(data.message || 'Cart load was unsuccessful.');
         }
-        
-        
-        if (data.success && data.removed_products) {
-            removedProducts = data.removed_products;
-        }
+
+        cart = Array.isArray(data.cart) ? data.cart : [];
+        removedProducts = Array.isArray(data.removed_products) ? data.removed_products : [];
+        updateCartBadge();
+        cartLoadedForGmail = gmail;
     } catch (error) {
-        console.error('Error loading cart:', error);
+        if (logoutVersion !== startLogoutVersion || currentUser?.gmail !== gmail) return;
+        cartLoadedForGmail = null;
+        console.error('Error loading cart from the database:', error);
+        alert('Could not load your saved cart from the database. Please check your connection and try again.');
     }
 }
 
 async function saveCart() {
-    if (!currentUser || !currentUser.gmail) return;
-    
-    try {
-        
-        const cartToSave = cart.filter(item => !orderedProducts.includes(item.name));
-        
-        await fetch(`${API_URL}/save-cart`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                gmail: currentUser.gmail, 
-                cart: cartToSave,
-                removed_products: removedProducts
-            })
-        });
-    } catch (error) {
-        console.error('Error saving cart:', error);
-    }
+    if (!currentUser || !currentUser.gmail) return false;
+
+    const gmail = currentUser.gmail;
+    const cartToSave = [...cart];
+    const removedItemsToSave = [...removedProducts];
+    const saveOperation = cartSaveQueue.then(async () => {
+        try {
+            const response = await fetch(`${API_URL}/save-cart`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    gmail,
+                    cart: cartToSave,
+                    removed_products: removedItemsToSave
+                })
+            });
+            if (!response.ok) {
+                throw new Error(`Cart save failed with HTTP ${response.status}`);
+            }
+
+            const data = await response.json();
+            if (!data.success) {
+                throw new Error(data.message || 'Cart save was unsuccessful.');
+            }
+            return true;
+        } catch (error) {
+            console.error('Error saving cart to the database:', error);
+            return false;
+        }
+    });
+
+    cartSaveQueue = saveOperation;
+    cartSaveQueueGmail = gmail;
+    return saveOperation;
 }
 
 function renderCart() {
@@ -1635,6 +1657,7 @@ async function checkout() {
             alert(`Order placed successfully! Order ID: ${data.order_id}`);
             cart = [];
             updateCartBadge();
+            saveCart();
             showPage('products');
         }
     } catch (error) {
@@ -1642,6 +1665,7 @@ async function checkout() {
         alert('Order placed successfully!');
         cart = [];
         updateCartBadge();
+        saveCart();
         showPage('products');
     }
 }
@@ -3658,7 +3682,7 @@ function populateCheckoutReceipt(data) {
     safeSetText('receipt-delivery-fee', `${CURRENCY}${data.delivery_fee || 0}`);
     safeSetText('receipt-total', `${CURRENCY}${data.total || 0}`);
     safeSetText('receipt-payment', (data.payment || 'CASH').toUpperCase());
-    safeSetText('receipt-address', data.address || 'N/A');
+    setReceiptAddressLink('receipt-address', data.address || 'N/A');
     safeSetText('receipt-time', data.time || 'N/A');
     
     const itemsList = document.getElementById('receipt-items-list');
@@ -3778,7 +3802,7 @@ function robustPopulateReceiptFromData(data) {
     safeSetText('receipt-delivery-fee', `${CURRENCY}${data.delivery_fee || 0}`);
     safeSetText('receipt-total', `${CURRENCY}${data.total || 0}`);
     safeSetText('receipt-payment', (data.payment || 'CASH').toUpperCase());
-    safeSetText('receipt-address', data.address || '');
+    setReceiptAddressLink(prefix + 'address', data.address || '');
     safeSetText('receipt-time', data.time || '');
     
     safeToggleDisplay('receipt-delivery-fee-line', (data.delivery_fee || 0) > 0);
@@ -5858,7 +5882,7 @@ const validBundle = bundleItems.length >= 2 && bundleItems.every(item =>
     addBtn.disabled = !validBundle;
 }
 
-function addBundleToCart() {
+async function addBundleToCart() {
 if (bundleItems.length < 2) {
         alert('Please add at least 2 products to create a bundle');
         return;
@@ -5893,9 +5917,13 @@ if (bundleItems.length < 2) {
     
     cart.push(bundleItem);
     updateCartBadge();
-    saveCart();
     closeBundleModal();
-    alert('Bundle added to cart!');
+    const saved = await saveCart();
+    if (!saved) {
+        alert('Could not save your cart to the database. The bundle remains in this session; keep the page open and try again.');
+        return;
+    }
+    alert('Bundle added to cart and saved to your account!');
 }
 
 // ===== MESSAGING FUNCTIONS =====

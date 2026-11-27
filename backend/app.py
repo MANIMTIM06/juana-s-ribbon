@@ -50,6 +50,7 @@ BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL")
 BREVO_SENDER_NAME = os.getenv("BREVO_SENDER_NAME", "Juana's Ribbon")
 
 
+
 # OTP Configuration
 OTP_EXPIRY_MINUTES = int(os.getenv('OTP_EXPIRY_MINUTES', 10))
 OTP_LENGTH = int(os.getenv('OTP_LENGTH', 6))
@@ -248,6 +249,7 @@ def send_otp_email(email, otp, purpose="registration"):
     except Exception as e:
         print(f"Error sending OTP email to {email}: {str(e)}")
         return False
+
 
 
 def save_otp(email, otp, purpose='registration'):
@@ -530,7 +532,6 @@ def index():
 @app.route('/health')
 def health():
     return 'ok', 200
-
 
 @app.route('/index.html')
 @app.route('/home')
@@ -2310,40 +2311,23 @@ def get_products_with_stock():
 
 @app.route('/save-cart', methods=['POST'])
 def save_cart():
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid cart data'}), 400
+
     gmail = data.get('gmail')
     cart = data.get('cart', [])
     removed_products = data.get('removed_products', [])
-    
+    if not isinstance(gmail, str) or not gmail.strip():
+        return jsonify({'success': False, 'message': 'Gmail is required'}), 400
+    if not isinstance(cart, list) or not isinstance(removed_products, list):
+        return jsonify({'success': False, 'message': 'Cart data must be lists'}), 400
+
     users_collection.update_one(
-        {'gmail': gmail},
+        {'gmail': gmail.strip().lower()},
         {'$set': {'cart': cart, 'removed_products': removed_products}},
         upsert=True
     )
-    
-    for item in cart:
-        product_name = item.get('name')
-        variant = item.get('variant', 'DEFAULT')
-        quantity = int(item.get('quantity', 1))
-        
-        inv = inventory_collection.find_one({
-            'product_name': product_name, 
-            'variant': variant
-        })
-        
-        if not inv or not inv.get('available', True):
-            return jsonify({'success': False, 'message': f'{variant} is currently unavailable'})
-    
-    for item in cart:
-        product_name = item.get('name')
-        variant = item.get('variant', 'DEFAULT')
-        quantity = int(item.get('quantity', 1))
-        
-        inventory_collection.update_one(
-            {'product_name': product_name, 'variant': variant},
-            {'$inc': {'reserved': quantity}}
-        )
-    
     return jsonify({'success': True})
 
 

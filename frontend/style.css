@@ -3592,6 +3592,27 @@ body.modal-open {
     .simple-order-management-search input {
         min-width: unset;
     }
+
+    .simple-order-management-search select,
+    .simple-order-management-search input[type="date"] {
+        flex: 0 0 auto;
+        height: 44px;
+        padding: 8px 12px;
+        font-size: 0.9rem;
+        align-self: flex-start;
+    }
+
+    .simple-order-management-search select {
+        width: 240px;
+        max-width: 100%;
+        min-width: 0;
+    }
+
+    .simple-order-management-search input[type="date"] {
+        width: 190px;
+        max-width: 100%;
+        min-width: 0;
+    }
     
     .simple-order-table {
         min-width: 800px;
@@ -6550,5 +6571,25 @@ canvas {
     .simple-order-management-search select {
         width: 100%;
         min-width: 0;
+    }
+
+    .simple-order-management-search select {
+        width: 240px;
+        max-width: 100%;
+        height: 44px;
+        flex: 0 0 auto;
+        padding: 8px 12px;
+        font-size: 0.9rem;
+        align-self: flex-start;
+    }
+
+    .simple-order-management-search input[type="date"] {
+        width: 190px;
+        max-width: 100%;
+        height: 44px;
+        flex: 0 0 auto;
+        padding: 8px 12px;
+        font-size: 0.9rem;
+        align-self: flex-start;
     }
 }

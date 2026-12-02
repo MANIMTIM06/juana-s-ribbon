@@ -666,7 +666,11 @@
                             <input type="text" id="otp-code" placeholder="000000" maxlength="6" inputmode="numeric">
                             <small>Check your email for the verification code</small>
                         </div>
-                        <button class="submit-btn" onclick="verifyRegistrationOtp()">
+                        <div class="async-loader" id="registration-otp-loading" role="status" aria-live="polite" hidden>
+                            <span class="async-loader-spinner" aria-hidden="true"></span>
+                            <span>Verifying your code...</span>
+                        </div>
+                        <button class="submit-btn async-action" id="registration-otp-submit" onclick="verifyRegistrationOtp()">
                             <i class="fas fa-check"></i> Verify & Complete Registration
                         </button>
                         <p class="register-link" style="margin-top: 15px; text-align: center;">
@@ -818,9 +822,13 @@
                     </div>
                     <div id="image-preview" style="display:none;">
                         <img id="preview-img" src="" alt="Preview">
-                        <button class="identify-btn" onclick="identifyProduct()">
+                        <button class="identify-btn async-action" id="identify-product-btn" onclick="identifyProduct()">
                             <i class="fas fa-search"></i> Identify Product
                         </button>
+                    </div>
+                    <div class="async-loader" id="identify-loading" role="status" aria-live="polite" hidden>
+                        <span class="async-loader-spinner" aria-hidden="true"></span>
+                        <span>Identifying product...</span>
                     </div>
                     <div id="identify-result" style="display:none;">
                         <p id="result-text"></p>
@@ -1541,7 +1549,11 @@
                 <div id="password-change-step-1" class="password-step">
                     <div class="form-group">
                         <label>Send OTP to your email to verify your identity</label>
-                        <button class="submit-btn" onclick="requestPasswordChangeOTP()">
+                        <div class="async-loader" id="password-otp-request-loading" role="status" aria-live="polite" hidden>
+                            <span class="async-loader-spinner" aria-hidden="true"></span>
+                            <span>Sending your code...</span>
+                        </div>
+                        <button class="submit-btn async-action" id="password-otp-request-submit" onclick="requestPasswordChangeOTP()">
                             <i class="fas fa-paper-plane"></i> Send OTP
                         </button>
                     </div>
@@ -1561,8 +1573,12 @@
                         <label for="confirm-password-input">Confirm New Password</label>
                         <input type="password" id="confirm-password-input" placeholder="Confirm new password">
                     </div>
+                    <div class="async-loader" id="password-change-submit-loading" role="status" aria-live="polite" hidden>
+                        <span class="async-loader-spinner" aria-hidden="true"></span>
+                        <span>Verifying code and updating password...</span>
+                    </div>
                     <div class="form-actions">
-                        <button class="submit-btn" onclick="verifyOTPAndChangePassword()">
+                        <button class="submit-btn async-action" id="password-change-submit" onclick="verifyOTPAndChangePassword()">
                             <i class="fas fa-check"></i> Change Password
                         </button>
                         <button class="cancel-btn" onclick="closeChangePasswordModal()">

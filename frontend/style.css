@@ -2285,6 +2285,43 @@ body.modal-open {
     cursor: pointer;
 }
 
+.async-action:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+
+.async-loader {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin: 14px 0;
+    color: var(--deep-rose);
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.async-loader[hidden] {
+    display: none;
+}
+
+.async-loader-spinner {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    border: 3px solid var(--light-pink);
+    border-top-color: var(--dark-pink);
+    border-right-color: var(--deep-rose);
+    border-radius: 50%;
+    animation: asyncLoaderSpin 0.8s linear infinite;
+}
+
+@keyframes asyncLoaderSpin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 #identify-result {
     margin-top: 20px;
     padding: 20px;
@@ -2296,6 +2333,12 @@ body.modal-open {
 #identify-result p {
     color: var(--dark-pink);
     font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .async-loader-spinner {
+        animation: none;
+    }
 }
 
 .main-footer {

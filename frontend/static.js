@@ -917,6 +917,11 @@ async function verifyRegistrationOtp() {
         return;
     }
 
+    const loading = document.getElementById('registration-otp-loading');
+    const submitButton = document.getElementById('registration-otp-submit');
+    loading.hidden = false;
+    submitButton.disabled = true;
+
     try {
         const response = await fetch(`${API_URL}/verify-registration-otp`, {
             method: 'POST',
@@ -945,6 +950,9 @@ async function verifyRegistrationOtp() {
     } catch (error) {
         console.error('OTP verification error:', error);
         alert('Verification failed. Please try again.');
+    } finally {
+        loading.hidden = true;
+        submitButton.disabled = false;
     }
 }
 
@@ -2415,6 +2423,7 @@ function closeImageModal() {
     document.getElementById('upload-area').style.display = 'block';
     document.getElementById('image-preview').style.display = 'none';
     document.getElementById('identify-result').style.display = 'none';
+    document.getElementById('identify-loading').hidden = true;
     document.getElementById('image-upload').value = '';
 }
 
@@ -2445,7 +2454,10 @@ async function identifyProduct() {
 
     document.getElementById('identify-result').style.display = 'none';
     const resultText = document.getElementById('result-text');
-    resultText.textContent = 'Analyzing image...';
+    const loading = document.getElementById('identify-loading');
+    const identifyButton = document.getElementById('identify-product-btn');
+    loading.hidden = false;
+    identifyButton.disabled = true;
 
     try {
         const response = await fetch(`${API_URL}/image-identify`, { method: 'POST', body: formData });
@@ -2479,6 +2491,9 @@ async function identifyProduct() {
         console.error('Error:', error);
         resultText.innerHTML = '<strong style="color: #F44336;">Error analyzing image</strong><br/><em>Please try again</em>';
         document.getElementById('identify-result').style.display = 'block';
+    } finally {
+        loading.hidden = true;
+        identifyButton.disabled = false;
     }
 }
 
@@ -6519,7 +6534,12 @@ function closeChangePasswordModal() {
 
 async function requestPasswordChangeOTP() {
     if (!currentUser || !currentUser.gmail) return;
-    
+
+    const loading = document.getElementById('password-otp-request-loading');
+    const submitButton = document.getElementById('password-otp-request-submit');
+    loading.hidden = false;
+    submitButton.disabled = true;
+
     try {
         const response = await fetch(`${API_URL}/request-password-change-otp`, {
             method: 'POST',
@@ -6540,6 +6560,9 @@ async function requestPasswordChangeOTP() {
     } catch (error) {
         console.error('Error requesting OTP:', error);
         alert('Error sending OTP. Please try again.');
+    } finally {
+        loading.hidden = true;
+        submitButton.disabled = false;
     }
 }
 
@@ -6569,7 +6592,12 @@ async function verifyOTPAndChangePassword() {
         alert('Passwords do not match');
         return;
     }
-    
+
+    const loading = document.getElementById('password-change-submit-loading');
+    const submitButton = document.getElementById('password-change-submit');
+    loading.hidden = false;
+    submitButton.disabled = true;
+
     try {
         const response = await fetch(`${API_URL}/verify-password-change-otp`, {
             method: 'POST',
@@ -6592,6 +6620,9 @@ async function verifyOTPAndChangePassword() {
     } catch (error) {
         console.error('Error verifying OTP:', error);
         alert('Error changing password. Please try again.');
+    } finally {
+        loading.hidden = true;
+        submitButton.disabled = false;
     }
 }
 

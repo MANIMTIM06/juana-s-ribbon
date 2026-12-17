@@ -611,6 +611,7 @@
                         <button class="submit-btn" onclick="customerLogin()">
                             <i class="fas fa-sign-in-alt"></i> Login
                         </button>
+                        <p class="register-link"><a href="#" onclick="openForgotPasswordModal(); return false;">Forgot password?</a></p>
                         <p class="register-link">Don't have an account? <a href="#" onclick="switchToCustomerRegisterModal()">Register here</a></p>
                         <p class="register-link" style="margin-top: 15px; border-top: 1px solid #ddd; padding-top: 15px;">Are you an owner? <a href="#" onclick="switchToOwnerLoginModal()">Login as Owner</a></p>
                     </div>
@@ -1029,6 +1030,25 @@
                             </div>
                         </div>
 
+                        <div class="checkout-consents">
+                            <div class="checkout-consent">
+                                <input type="checkbox" id="checkout-terms-checkbox" required>
+                                <label for="checkout-terms-checkbox">
+                                    I agree to the
+                                    <a href="#terms-and-conditions" onclick="event.stopPropagation(); openLegalModal('terms-and-conditions'); return false;">Terms and Conditions</a>
+                                    and
+                                    <a href="#privacy-policy" onclick="event.stopPropagation(); openLegalModal('privacy-policy'); return false;">Privacy Policy</a>.
+                                </label>
+                            </div>
+                            <div class="checkout-consent">
+                                <input type="checkbox" id="checkout-promotions-checkbox">
+                                <label for="checkout-promotions-checkbox">
+                                    I'd like to receive promos and updates from Juana's Ribbon.
+                                </label>
+                            </div>
+                            <p id="checkout-legal-validation" class="checkout-validation-message" role="status" aria-live="polite"></p>
+                        </div>
+
                         <div class="checkout-nav">
                             <button class="submit-btn" onclick="processOrder()" id="payment-next-btn" disabled>
                                 Place Order <i class="fas fa-check"></i>
@@ -1443,7 +1463,48 @@
             </div>
         </div>
 
-            <!-- Footer -->
+        <div class="modal" id="legal-modal" role="dialog" aria-modal="true" aria-labelledby="legal-modal-title">
+            <div class="modal-content legal-modal-content">
+                <div class="modal-header">
+                    <h3 id="legal-modal-title">Privacy and Terms</h3>
+                    <button class="close-modal" id="legal-modal-close" aria-label="Close privacy and terms" onclick="closeLegalModal()">&times;</button>
+                </div>
+                <div class="modal-body legal-modal-body">
+                    <section id="privacy-policy" class="legal-section">
+                        <h4>Privacy Policy</h4>
+                        <p><strong>Last updated:</strong> December 17, 2026</p>
+                        <p><strong>Who we are:</strong> Juana's Ribbon, Bagumbayan, Sta. Cruz, Philippines 4009, operates this website and follows the Data Privacy Act of 2012 (RA 10173). For privacy concerns, contact our Data Protection Officer, Princes Jhoan T. Montañez, at <a href="mailto:princesjhoanmontanez4@gmail.com">princesjhoanmontanez4@gmail.com</a> or <a href="tel:+639951966543">+63 995 196 6543</a>.</p>
+                        <p><strong>What we collect:</strong> Your name, email, mobile number, delivery address, order details, payment reference (payments are processed by secure third-party payment providers; we don't store card numbers), allergy information you choose to share, and basic website data such as IP address and cookies.</p>
+                        <p><strong>Why we collect it:</strong> To process and deliver your orders, answer your inquiries, send promos only if you opt in, improve our website, and keep records required by law.</p>
+                        <p><strong>Who we share it with:</strong> Only couriers, payment providers, hosting, and analytics tools, as needed to serve you. We never sell your data.</p>
+                        <p><strong>How long we keep it:</strong> Order records for 3 to 5 years; marketing contacts until you unsubscribe. We then securely delete them.</p>
+                        <p><strong>How we protect it:</strong> Password-protected systems, limited access, and secure payment channels.</p>
+                        <p><strong>Cookies:</strong> We use cookies to run the site and understand traffic. You can disable them in your browser.</p>
+                        <p><strong>Your rights:</strong> You may access, correct, object to, or request deletion of your data, receive a copy, and claim damages for misuse. Email <a href="mailto:princesjhoanmontanez4@gmail.com">princesjhoanmontanez4@gmail.com</a> and we'll respond within 15 to 30 days. You may also complain to the National Privacy Commission (<a href="https://privacy.gov.ph/" target="_blank" rel="noopener noreferrer">privacy.gov.ph</a>).</p>
+                        <p><strong>Children:</strong> Our site is not for users under 18. Minors should order with a parent or guardian.</p>
+                        <p><strong>Changes:</strong> We may update this policy and will post the new date here.</p>
+                    </section>
+                    <hr>
+                    <section id="terms-and-conditions" class="legal-section">
+                        <h4>Terms and Conditions</h4>
+                        <p><strong>Privacy and Data Protection.</strong> By using this website or placing an order with Juana's Ribbon, you confirm you have read our Privacy Policy and consent to the collection and use of your personal data as described. You may withdraw marketing consent anytime by emailing <a href="mailto:princesjhoanmontanez4@gmail.com">princesjhoanmontanez4@gmail.com</a>. Our products may contain or come into contact with milk, eggs, wheat, and nuts.</p>
+                    </section>
+                    <div class="legal-consent-actions" id="legal-consent-actions" hidden>
+                        <div class="checkout-consent">
+                            <input type="checkbox" id="privacy-consent-checkbox">
+                            <label for="privacy-consent-checkbox">I have read and agree to the Privacy Policy and Terms and Conditions.</label>
+                        </div>
+                        <p id="privacy-consent-validation" class="checkout-validation-message" role="status" aria-live="polite"></p>
+                        <div class="legal-consent-buttons">
+                            <button class="submit-btn" type="button" onclick="acceptPrivacyConsent()">Agree and Continue</button>
+                            <button class="back-btn" type="button" onclick="logout()">Log Out</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Footer -->
         <footer class="main-footer">
             <div class="footer-container">
                 <div class="footer-section">
@@ -1456,6 +1517,8 @@
                         <a href="#" onclick="showPage('welcome')">Home</a>
                         <a href="#" onclick="showPage('products')">Products</a>
                         <a href="#" onclick="showImageModal()">AI Identify</a>
+                        <a href="#privacy-policy" onclick="openLegalModal('privacy-policy'); return false;">Privacy Policy</a>
+                        <a href="#terms-and-conditions" onclick="openLegalModal('terms-and-conditions'); return false;">Terms and Conditions</a>
                     </div>
 
                 <div class="footer-section">
@@ -1542,13 +1605,17 @@
     <div class="modal" id="change-password-modal">
         <div class="modal-content edit-modal-content">
             <div class="modal-header">
-                <h3><i class="fas fa-lock"></i> Change Password</h3>
+                <h3><i class="fas fa-lock"></i> <span id="password-modal-title">Change Password</span></h3>
                 <button class="close-modal" onclick="closeChangePasswordModal()">&times;</button>
             </div>
             <div class="modal-body">
                 <div id="password-change-step-1" class="password-step">
                     <div class="form-group">
-                        <label>Send OTP to your email to verify your identity</label>
+                        <p id="password-otp-instructions">Send an OTP to your email to verify your identity.</p>
+                        <div class="form-group" id="password-reset-email-group" style="display:none;">
+                            <label for="password-reset-email">Customer Gmail Address</label>
+                            <input type="email" id="password-reset-email" placeholder="yourname@gmail.com">
+                        </div>
                         <div class="async-loader" id="password-otp-request-loading" role="status" aria-live="polite" hidden>
                             <span class="async-loader-spinner" aria-hidden="true"></span>
                             <span>Sending your code...</span>

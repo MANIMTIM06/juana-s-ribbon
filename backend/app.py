@@ -109,6 +109,7 @@ media_collection = db['media_files']
 
 PUBLIC_ENDPOINTS = {
     'index',
+    'health',
     'home',
     'serve_frontend_files',
     'serve_static',

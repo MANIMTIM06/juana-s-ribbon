@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, send_file, send_from_directory
+from flask import Flask, request, jsonify, send_file, send_from_directory, session
 import requests
 from pymongo import MongoClient
 from bson import Binary
@@ -18,10 +18,10 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import safe_join, secure_filename
 from itsdangerous import URLSafeTimedSerializer
 import uuid
-import random
 import string
 import re
 import math
+import secrets
 
 
 load_dotenv()
@@ -44,6 +44,26 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 app = Flask(__name__, static_folder=None, template_folder='../frontend')
 
+APP_ENV = os.getenv('APP_ENV', 'development').strip().lower()
+SESSION_SECRET = os.getenv('FLASK_SECRET_KEY')
+if not SESSION_SECRET:
+    if APP_ENV == 'production':
+        raise RuntimeError('FLASK_SECRET_KEY must be configured in production')
+    SESSION_SECRET = secrets.token_urlsafe(48)
+    app.logger.warning('FLASK_SECRET_KEY is not set; sessions will expire when the app restarts')
+
+app.config.update(
+    SECRET_KEY=SESSION_SECRET,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=(
+        os.getenv('SESSION_COOKIE_SECURE', str(APP_ENV == 'production')).strip().lower()
+        in {'1', 'true', 'yes'}
+    ),
+    SESSION_COOKIE_SAMESITE='Strict',
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    MAX_CONTENT_LENGTH=10 * 1024 * 1024
+)
+
 # Flask-Mail Configuration
 BREVO_API_KEY = os.getenv("BREVO_API_KEY")
 BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL")
@@ -56,6 +76,8 @@ OTP_EXPIRY_MINUTES = int(os.getenv('OTP_EXPIRY_MINUTES', 10))
 OTP_LENGTH = int(os.getenv('OTP_LENGTH', 6))
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_LOCKOUT_HOURS = 1
+MAX_OTP_ATTEMPTS = 5
+PRIVACY_POLICY_VERSION = '2026-12-17'
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.join(os.path.dirname(BASE_DIR), 'frontend')
@@ -84,6 +106,187 @@ notifications_collection = db['notifications']
 notification_views_collection = db['notification_views']
 return_requests_collection = db['return_requests']
 media_collection = db['media_files']
+
+PUBLIC_ENDPOINTS = {
+    'index',
+    'home',
+    'serve_frontend_files',
+    'serve_static',
+    'serve_media',
+    'customer_register',
+    'verify_registration_otp',
+    'customer_login',
+    'owner_login',
+    'request_password_change_otp',
+    'verify_password_change_otp',
+    'get_products',
+    'get_categories',
+    'available_slots',
+    'upload_bundle_design',
+    'chat',
+    'image_identify',
+    'check_product_hashes'
+}
+
+OWNER_ONLY_ENDPOINTS = {
+    'update_order_status',
+    'get_all_orders',
+    'get_pending_orders',
+    'get_dashboard_data',
+    'get_sales_stats',
+    'update_price',
+    'update_stock',
+    'get_dashboard',
+    'get_sales_only',
+    'request_owner_email_change',
+    'verify_owner_email_change',
+    'update_owner_account',
+    'get_owner_account',
+    'fix_inventory',
+    'toggle_variant_availability',
+    'add_product_variant',
+    'remove_product_variant',
+    'add_new_product',
+    'delete_product',
+    'add_category',
+    'delete_category',
+    'get_product_archive',
+    'restore_archived_item',
+    'delete_archived_item',
+    'upload_product_image',
+    'add_new_product_with_image',
+    'refresh_product_hashes',
+    'get_registered_customers',
+    'get_return_requests',
+    'approve_return',
+    'disapprove_return'
+}
+
+CUSTOMER_IDENTITY_FIELDS = (
+    'gmail',
+    'customer_gmail',
+    'current_gmail',
+    'customer_email',
+    'sender',
+    'user1'
+)
+
+
+@app.before_request
+def enforce_api_access():
+    endpoint = request.endpoint
+    if endpoint in {'auth_session', 'logout'}:
+        return None
+
+    if endpoint == 'get_products_with_stock' and request.args.get('owner') != '1':
+        return None
+
+    if endpoint in PUBLIC_ENDPOINTS:
+        return None
+
+    gmail = session.get('gmail')
+    role = session.get('role')
+    if not gmail or role not in {'customer', 'owner'}:
+        return jsonify({'success': False, 'message': 'Authentication required'}), 401
+
+    user = users_collection.find_one({'gmail': gmail}, {'role': 1, 'status': 1})
+    if (
+        not user
+        or user.get('role') != role
+        or (role == 'customer' and user.get('status') == 'pending_verification')
+    ):
+        session.clear()
+        return jsonify({'success': False, 'message': 'Authentication required'}), 401
+
+    if endpoint in OWNER_ONLY_ENDPOINTS and role != 'owner':
+        return jsonify({'success': False, 'message': 'Owner access required'}), 403
+
+    if endpoint == 'get_products_with_stock' and role != 'owner':
+        return jsonify({'success': False, 'message': 'Owner access required'}), 403
+
+    if role == 'customer':
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        for field in CUSTOMER_IDENTITY_FIELDS:
+            value = payload.get(field, request.form.get(field))
+            if isinstance(value, str) and value.strip().lower() != gmail.lower():
+                return jsonify({'success': False, 'message': 'You may only access your own account'}), 403
+
+        if endpoint == 'get_notifications':
+            requested_role = payload.get('role')
+            if requested_role and requested_role != role:
+                return jsonify({'success': False, 'message': 'Invalid account role'}), 403
+
+        if endpoint in {'generate_receipt', 'request_return'}:
+            order_id = payload.get('order_id')
+            if not order_id or not orders_collection.find_one({
+                'order_id': order_id,
+                'customer_gmail': gmail
+            }, {'_id': 1}):
+                return jsonify({'success': False, 'message': 'Order not found'}), 404
+
+    return None
+
+
+@app.route('/auth-session', methods=['GET'])
+def auth_session():
+    gmail = session.get('gmail')
+    role = session.get('role')
+    if not gmail or role not in {'customer', 'owner'}:
+        return jsonify({'authenticated': False})
+
+    user = users_collection.find_one(
+        {'gmail': gmail},
+        {'role': 1, 'status': 1, 'privacy_policy_version': 1}
+    )
+    if (
+        not user
+        or user.get('role') != role
+        or (role == 'customer' and user.get('status') == 'pending_verification')
+    ):
+        session.clear()
+        return jsonify({'authenticated': False})
+
+    return jsonify({
+        'authenticated': True,
+        'gmail': gmail,
+        'role': role,
+        'privacy_consent_current': (
+            role != 'customer' or user.get('privacy_policy_version') == PRIVACY_POLICY_VERSION
+        )
+    })
+
+
+@app.route('/accept-privacy-consent', methods=['POST'])
+def accept_privacy_consent():
+    if session.get('role') != 'customer':
+        return jsonify({'success': False, 'message': 'Customer access required'}), 403
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get('accepted') is not True:
+        return jsonify({'success': False, 'message': 'Consent is required'}), 400
+
+    accepted_at = datetime.now().isoformat()
+    result = users_collection.update_one(
+        {'gmail': session['gmail'], 'role': 'customer'},
+        {'$set': {
+            'privacy_policy_version': PRIVACY_POLICY_VERSION,
+            'privacy_accepted_at': accepted_at
+        }}
+    )
+    if result.matched_count == 0:
+        session.clear()
+        return jsonify({'success': False, 'message': 'Customer account not found'}), 401
+
+    return jsonify({'success': True, 'privacy_consent_current': True})
+
+
+@app.route('/logout', methods=['POST'])
+def logout_session():
+    session.clear()
+    return jsonify({'success': True})
+
 
 PRODUCT_HASHES = {}
 
@@ -163,7 +366,7 @@ CONTACT_INFO = {
 
 def generate_otp(length=OTP_LENGTH):
     """Generate a random OTP code"""
-    return ''.join(random.choices(string.digits, k=length))
+    return ''.join(secrets.choice(string.digits) for _ in range(length))
 
 def send_otp_email(email, otp, purpose="registration"):
     print(f"[DEBUG] send_otp_email called with purpose={purpose!r}")
@@ -252,6 +455,8 @@ def send_otp_email(email, otp, purpose="registration"):
 
 
 
+
+
 def save_otp(email, otp, purpose='registration'):
     """Save OTP to database with expiry"""
     expiry_time = datetime.now() + timedelta(minutes=OTP_EXPIRY_MINUTES)
@@ -271,32 +476,67 @@ def save_otp(email, otp, purpose='registration'):
 
 def verify_otp(email, otp, purpose='registration'):
     """Verify OTP from database"""
-    otp_record = otp_collection.find_one({'email': email, 'otp': otp, 'purpose': purpose})
+    otp_record = otp_collection.find_one({
+        'email': email,
+        'purpose': purpose,
+        'verified': {'$ne': True}
+    })
     
     if not otp_record:
         return False, 'Invalid OTP'
     
     # Check if OTP has expired
-    expiry_time = datetime.fromisoformat(otp_record['expiry'])
+    try:
+        expiry_time = datetime.fromisoformat(otp_record['expiry'])
+    except (KeyError, TypeError, ValueError):
+        return False, 'Invalid OTP'
+
     if datetime.now() > expiry_time:
         return False, 'OTP has expired'
     
+    if not isinstance(otp, str) or not secrets.compare_digest(otp_record.get('otp', ''), otp):
+        if otp_record.get('attempts', 0) >= MAX_OTP_ATTEMPTS:
+            return False, 'Too many invalid OTP attempts'
+
+        result = otp_collection.update_one(
+            {
+                '_id': otp_record['_id'],
+                '$or': [
+                    {'attempts': {'$lt': MAX_OTP_ATTEMPTS}},
+                    {'attempts': {'$exists': False}}
+                ]
+            },
+            {'$inc': {'attempts': 1}}
+        )
+        if result.matched_count == 0:
+            return False, 'Too many invalid OTP attempts'
+        return False, 'Invalid OTP'
+
     # Mark as verified
-    otp_collection.update_one(
-        {'_id': otp_record['_id']},
+    result = otp_collection.update_one(
+        {'_id': otp_record['_id'], 'verified': {'$ne': True}},
         {'$set': {'verified': True}}
     )
+    if result.matched_count == 0:
+        return False, 'Invalid OTP'
     
     return True, 'OTP verified successfully'
 
 def seed_data():
-    
-   
     owner_user = users_collection.find_one({'role': 'owner'})
     if not owner_user:
-        hashed_password = generate_password_hash('admin123')
-        users_collection.insert_one({'gmail': 'admin@gmail.com', 'password': hashed_password, 'role': 'owner'})
-        print("Owner account created: admin@gmail.com / admin123")
+        owner_email = os.getenv('OWNER_EMAIL', '').strip().lower()
+        owner_password = os.getenv('OWNER_PASSWORD', '')
+        if owner_email and owner_password:
+            if len(owner_password) < 12:
+                raise ValueError('OWNER_PASSWORD must be at least 12 characters')
+            users_collection.insert_one({
+                'gmail': owner_email,
+                'password': generate_password_hash(owner_password),
+                'role': 'owner'
+            })
+        else:
+            print('OWNER_EMAIL and OWNER_PASSWORD are not configured; skipping owner creation')
     
    
     if (
@@ -683,6 +923,9 @@ def customer_login():
     if existing_user.get('status') == 'pending_verification':
         return jsonify({'success': False, 'message': 'Please verify your email first to login.'})
 
+    if existing_user.get('role') != 'customer':
+        return jsonify({'success': False, 'message': 'Invalid credentials'})
+
     now = datetime.now()
     locked_until_value = existing_user.get('login_locked_until')
     if locked_until_value:
@@ -738,7 +981,18 @@ def customer_login():
     }
     login_history_collection.insert_one(login_record)
     
-    return jsonify({'success': True, 'gmail': gmail, 'role': existing_user.get('role', 'customer')})
+    session.clear()
+    session.permanent = True
+    session['gmail'] = gmail
+    session['role'] = 'customer'
+    return jsonify({
+        'success': True,
+        'gmail': gmail,
+        'role': 'customer',
+        'privacy_consent_current': (
+            existing_user.get('privacy_policy_version') == PRIVACY_POLICY_VERSION
+        )
+    })
 
 # ===== USER PROFILE ENDPOINTS =====
 
@@ -825,70 +1079,76 @@ def update_user_profile():
 
 @app.route('/request-password-change-otp', methods=['POST'])
 def request_password_change_otp():
-    """Send OTP to user's email for password change"""
-    data = request.json
-    gmail = data.get('gmail', '').strip().lower()
+    """Send a password reset OTP only for customer accounts."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Gmail is required'}), 400
+
+    gmail = data.get('gmail')
+    if not isinstance(gmail, str):
+        return jsonify({'success': False, 'message': 'Gmail is required'}), 400
+    gmail = gmail.strip().lower()
     
     if not gmail:
-        return jsonify({'success': False, 'message': 'Gmail required'})
+        return jsonify({'success': False, 'message': 'Gmail is required'}), 400
     
     if not gmail.endswith('@gmail.com'):
-        return jsonify({'success': False, 'message': 'Please use a valid Gmail address'})
+        return jsonify({'success': False, 'message': 'Please use a valid Gmail address'}), 400
     
-    user = users_collection.find_one({'gmail': gmail})
+    user = users_collection.find_one({'gmail': gmail, 'role': 'customer'})
     
-    if not user:
-        return jsonify({'success': False, 'message': 'User not found'})
-    
-    # Generate and send OTP
-    otp = generate_otp()
-    save_otp(gmail, otp, purpose='password_change')
-    
-    # Send OTP email
-    email_sent = send_otp_email(gmail, otp, purpose='password_change')
-    
-    if not email_sent:
-        return jsonify({'success': False, 'message': 'Failed to send OTP email. Please try again.'})
+    if user:
+        otp = generate_otp()
+        save_otp(gmail, otp, purpose='password_change')
+        send_otp_email(gmail, otp, purpose='password_change')
     
     return jsonify({
         'success': True,
-        'message': f'OTP sent to {gmail}. Please check your email.',
-        'gmail': gmail
+        'message': 'If a customer account exists for that Gmail, a reset code will be sent.'
     })
 
 @app.route('/verify-password-change-otp', methods=['POST'])
 def verify_password_change_otp():
-    """Verify OTP and change password"""
-    data = request.json
-    gmail = data.get('gmail', '').strip().lower()
-    otp = data.get('otp', '').strip()
-    new_password = data.get('new_password', '')
+    """Verify an OTP and reset a customer password."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid reset request'}), 400
+
+    gmail = data.get('gmail')
+    otp = data.get('otp')
+    new_password = data.get('new_password')
+    if not all(isinstance(value, str) for value in (gmail, otp, new_password)):
+        return jsonify({'success': False, 'message': 'Gmail, OTP, and new password are required'}), 400
+
+    gmail = gmail.strip().lower()
+    otp = otp.strip()
     
     if not gmail or not otp or not new_password:
-        return jsonify({'success': False, 'message': 'Gmail, OTP, and new password are required'})
+        return jsonify({'success': False, 'message': 'Gmail, OTP, and new password are required'}), 400
     
     if len(new_password) < 6:
-        return jsonify({'success': False, 'message': 'Password must be at least 6 characters'})
+        return jsonify({'success': False, 'message': 'Password must be at least 6 characters'}), 400
+
+    user = users_collection.find_one({'gmail': gmail, 'role': 'customer'})
+    if not user:
+        return jsonify({'success': False, 'message': 'Invalid or expired reset code'}), 400
     
     # Verify OTP
     is_valid, message = verify_otp(gmail, otp, purpose='password_change')
     
     if not is_valid:
-        return jsonify({'success': False, 'message': message})
-    
-    # Check if user exists
-    user = users_collection.find_one({'gmail': gmail})
-    
-    if not user:
-        return jsonify({'success': False, 'message': 'User not found'})
+        return jsonify({'success': False, 'message': message}), 400
     
     # Update password
     hashed_password = generate_password_hash(new_password)
     
-    users_collection.update_one(
-        {'gmail': gmail},
+    result = users_collection.update_one(
+        {'gmail': gmail, 'role': 'customer'},
         {'$set': {'password': hashed_password}}
     )
+    if result.matched_count == 0:
+        return jsonify({'success': False, 'message': 'Invalid or expired reset code'}), 400
+    session.clear()
     
     return jsonify({
         'success': True,
@@ -991,6 +1251,10 @@ def owner_login():
     if user and user.get('role') == 'owner':
       
         if check_password_hash(user.get('password', ''), password):
+            session.clear()
+            session.permanent = True
+            session['gmail'] = gmail
+            session['role'] = 'owner'
             return jsonify({'success': True, 'gmail': gmail, 'role': 'owner'})
     
     return jsonify({'success': False, 'message': 'Invalid credentials'})
@@ -1027,7 +1291,18 @@ def calculate_delivery_fee(latitude, longitude):
 
 @app.route('/orders', methods=['POST'])
 def place_order():
-    data = request.json
+    if session.get('role') != 'customer':
+        return jsonify({'success': False, 'message': 'Customer access required'}), 403
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid order details'}), 400
+    if data.get('terms_accepted') is not True:
+        return jsonify({'success': False, 'message': 'Please accept the Terms and Conditions and Privacy Policy'}), 400
+
+    customer_gmail = session['gmail']
+    marketing_opt_in = data.get('marketing_opt_in') is True
+    consent_at = datetime.now().isoformat()
     
     for item in data.get('items', []):
         product_name = item.get('name')
@@ -1055,7 +1330,7 @@ def place_order():
     
     order = {
         'order_id': order_id,
-        'customer_gmail': data.get('customer_gmail'),
+        'customer_gmail': customer_gmail,
         'items': data.get('items', []),
         'subtotal': subtotal,
         'delivery_fee': delivery_fee,
@@ -1066,9 +1341,22 @@ def place_order():
         'payment': data.get('payment', 'cash'),
         'date': order_date,
         'created_at': now.isoformat(),
-        'status': 'pending'
+        'status': 'pending',
+        'terms_accepted': True,
+        'terms_accepted_at': consent_at,
+        'privacy_policy_version': PRIVACY_POLICY_VERSION,
+        'marketing_opt_in': marketing_opt_in
     }
     
+    users_collection.update_one(
+        {'gmail': customer_gmail, 'role': 'customer'},
+        {'$set': {
+            'marketing_opt_in': marketing_opt_in,
+            'marketing_consent_updated_at': consent_at,
+            'privacy_policy_version': PRIVACY_POLICY_VERSION,
+            'privacy_accepted_at': consent_at
+        }}
+    )
     order_id_result = orders_collection.insert_one(order).inserted_id
     
     for item in data.get('items', []):
@@ -1107,6 +1395,14 @@ def calendar_order():
 
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid order details'})
+    if session.get('role') != 'customer':
+        return jsonify({'success': False, 'message': 'Customer access required'}), 403
+    if data.get('terms_accepted') is not True:
+        return jsonify({'success': False, 'message': 'Please accept the Terms and Conditions and Privacy Policy'}), 400
+
+    customer_gmail = session['gmail']
+    marketing_opt_in = data.get('marketing_opt_in') is True
+    consent_at = datetime.now().isoformat()
 
     payment = str(data.get('payment', 'cash')).lower()
     if payment not in {'cash', 'gcash'}:
@@ -1196,7 +1492,7 @@ def calendar_order():
     
     order = {
         'order_id': order_id,
-        'customer_gmail': data.get('customer_gmail'),
+        'customer_gmail': customer_gmail,
         'items': data.get('items', []),
         'subtotal': subtotal,
         'delivery_fee': delivery_fee,
@@ -1212,9 +1508,22 @@ def calendar_order():
         'bundle_designs': data.get('bundle_designs', []),
         'date': datetime.now().strftime("%Y-%m-%d"),
         'created_at': datetime.now().isoformat(),
-        'status': 'scheduled'
+        'status': 'scheduled',
+        'terms_accepted': True,
+        'terms_accepted_at': consent_at,
+        'privacy_policy_version': PRIVACY_POLICY_VERSION,
+        'marketing_opt_in': marketing_opt_in
     }
     
+    users_collection.update_one(
+        {'gmail': customer_gmail, 'role': 'customer'},
+        {'$set': {
+            'marketing_opt_in': marketing_opt_in,
+            'marketing_consent_updated_at': consent_at,
+            'privacy_policy_version': PRIVACY_POLICY_VERSION,
+            'privacy_accepted_at': consent_at
+        }}
+    )
     orders_collection.insert_one(order)
     
     for item in data.get('items', []):
@@ -1802,6 +2111,7 @@ def verify_owner_email_change():
         {'$set': {k: v for k, v in update_data.items() if k != '$unset'},
          '$unset': update_data.get('$unset', {})}
     )
+    session.clear()
     
     return jsonify({
         'success': True,
@@ -1846,6 +2156,7 @@ def update_owner_account():
         {'gmail': current_gmail, 'role': 'owner'},
         {'$set': {'gmail': new_gmail, 'password': hashed_new_password}}
     )
+    session.clear()
     
     return jsonify({'success': True, 'message': 'Account updated successfully', 'new_gmail': new_gmail})
 
@@ -2682,7 +2993,7 @@ def chat():
     try:
         data = request.json
         message = data.get('message', '').strip()
-        customer_email = data.get('customer_email', 'guest')
+        customer_email = session.get('gmail', 'guest')
         lower_msg = re.sub(r'[^a-z0-9₱]+', ' ', message.lower()).strip()
         
         # Use customer email as session identifier
@@ -4063,4 +4374,4 @@ if __name__ == '__main__':
     print("  Welcome to Juana's Ribbon!")
     print("  Open your browser and go to: http://localhost:8000")
     print("="*60 + "\n")
-    app.run(debug=True, port=8000)
+    app.run(debug=False, port=8000)

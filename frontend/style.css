@@ -2620,6 +2620,70 @@ body.modal-open {
     display: none;
 }
 
+.checkout-consents {
+    display: grid;
+    gap: 12px;
+    margin: 20px 0 8px;
+}
+
+.checkout-consent {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    align-items: start;
+    gap: 10px;
+    color: var(--text-light);
+    line-height: 1.5;
+}
+
+.checkout-consent input {
+    width: 18px;
+    height: 18px;
+    margin: 2px 0 0;
+    accent-color: var(--dark-pink);
+}
+
+.checkout-consent a,
+.legal-section a {
+    color: var(--dark-pink);
+    text-decoration: underline;
+}
+
+.legal-modal-content {
+    max-width: 760px;
+}
+
+.legal-modal-body {
+    max-height: 70vh;
+    overflow-y: auto;
+    line-height: 1.65;
+}
+
+.legal-section {
+    scroll-margin-top: 16px;
+}
+
+.legal-section h4 {
+    color: var(--dark-pink);
+}
+
+.legal-consent-actions {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--light-pink);
+}
+
+.legal-consent-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.legal-consent-buttons button:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+
 @media (max-width: 480px) {
     .delivery-address-fields,
     .delivery-coordinate-fields {

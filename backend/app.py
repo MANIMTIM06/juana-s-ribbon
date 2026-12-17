@@ -186,7 +186,7 @@ def enforce_api_access():
 
     gmail = session.get('gmail')
     role = session.get('role')
-    if not gmail or role not in {'customer', 'owner'}:
+    if not gmail or role not in {'customer', 'owner', 'health'}:
         return jsonify({'success': False, 'message': 'Authentication required'}), 401
 
     user = users_collection.find_one({'gmail': gmail}, {'role': 1, 'status': 1})

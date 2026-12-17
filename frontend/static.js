@@ -1,4 +1,5 @@
 let currentUser = null;
+let privacyConsentRequired = false;
 let products = [];
 let cart = [];
 let cartLoadedForGmail = null;
@@ -7,6 +8,8 @@ let cartSaveQueueGmail = null;
 let checkoutCartItems = [];
 let currentProduct = null;
 let currentPeriod = 'monthly';
+let forgotPasswordMode = false;
+let passwordResetGmail = '';
 let dashboardInterval = null;
 let editingProduct = null;
 let editingPrices = null;
@@ -1018,12 +1021,11 @@ async function customerLogin() {
             currentUser = { gmail: data.gmail, role: 'customer' };
             updateUIAfterLogin();
             closeCustomerLoginModal();
-            await fetchCustomerHistory();
-            await loadCart();
-            await fetchProducts();
-            await loadUserProfile(); // Load user profile after login
-            startNotificationRefresh();
-            showPage('products');
+            if (!data.privacy_consent_current) {
+                openLegalModal('privacy-policy', true);
+                return;
+            }
+            await finishCustomerLogin();
         } else {
             alert(data.message);
         }
@@ -1031,6 +1033,15 @@ async function customerLogin() {
         console.error('Login error:', error);
         alert('Login failed. Please try again.');
     }
+}
+
+async function finishCustomerLogin() {
+    await fetchCustomerHistory();
+    await loadCart();
+    await fetchProducts();
+    await loadUserProfile();
+    startNotificationRefresh();
+    showPage('products');
 }
 
 async function customerRegister() {
@@ -1159,7 +1170,12 @@ function logout() {
     logoutVersion++;
     const thisLogoutVersion = logoutVersion;
 
+    fetch(`${API_URL}/logout`, { method: 'POST' })
+        .catch(error => console.error('Server logout failed:', error));
+
     currentUser = null;
+    privacyConsentRequired = false;
+    document.getElementById('legal-modal')?.classList.remove('active');
     cart = [];
     cartLoadedForGmail = null;
     checkoutCartItems = [];
@@ -3097,6 +3113,13 @@ function createReturnRequestCard(req) {
 
 function initCheckout() {
     checkoutStep = 1;
+    const termsCheckbox = document.getElementById('checkout-terms-checkbox');
+    if (termsCheckbox) termsCheckbox.checked = false;
+    const promotionsCheckbox = document.getElementById('checkout-promotions-checkbox');
+    if (promotionsCheckbox) promotionsCheckbox.checked = false;
+    const legalValidation = document.getElementById('checkout-legal-validation');
+    if (legalValidation) legalValidation.textContent = '';
+
     
     const calculateSubtotal = () => cart.reduce((sum, item) => {
         return sum + (item.is_bundle ? item.total_price : item.price);
@@ -3570,6 +3593,15 @@ function handlePaymentReceiptChange(event) {
 }
 
 async function processOrder() {
+    const termsCheckbox = document.getElementById('checkout-terms-checkbox');
+    const legalValidation = document.getElementById('checkout-legal-validation');
+    if (!termsCheckbox?.checked) {
+        if (legalValidation) legalValidation.textContent = 'Please agree to the Terms and Conditions and Privacy Policy to place your order.';
+        termsCheckbox?.focus();
+        return;
+    }
+    if (legalValidation) legalValidation.textContent = '';
+
     if (!checkoutData.payment) {
         alert('Please select a payment method');
         return;
@@ -3621,7 +3653,9 @@ async function processOrder() {
             bundle_id: item.bundle_id,
             image: item.design_image
         })),
-        payment: checkoutData.payment
+        payment: checkoutData.payment,
+        terms_accepted: true,
+        marketing_opt_in: document.getElementById('checkout-promotions-checkbox')?.checked === true
     };
     
     const paymentNextButton = document.getElementById('payment-next-btn');
@@ -3942,6 +3976,66 @@ function updateCheckoutSteps(currentStep) {
 
 function closeCheckoutModal() {
     document.getElementById('checkout-modal').classList.remove('active');
+}
+
+function openLegalModal(sectionId = 'privacy-policy', requireConsent = false) {
+    const modal = document.getElementById('legal-modal');
+    if (!modal) return;
+
+    privacyConsentRequired = requireConsent;
+    const consentActions = document.getElementById('legal-consent-actions');
+    if (consentActions) consentActions.hidden = !requireConsent;
+    const closeButton = document.getElementById('legal-modal-close');
+    if (closeButton) closeButton.hidden = requireConsent;
+    const consentCheckbox = document.getElementById('privacy-consent-checkbox');
+    if (consentCheckbox) consentCheckbox.checked = false;
+    const validation = document.getElementById('privacy-consent-validation');
+    if (validation) validation.textContent = '';
+
+    modal.classList.add('active');
+    requestAnimationFrame(() => {
+        document.getElementById(sectionId)?.scrollIntoView({ block: 'start' });
+    });
+}
+
+function closeLegalModal() {
+    if (privacyConsentRequired) return;
+    document.getElementById('legal-modal')?.classList.remove('active');
+}
+
+async function acceptPrivacyConsent() {
+    const checkbox = document.getElementById('privacy-consent-checkbox');
+    const validation = document.getElementById('privacy-consent-validation');
+    if (!checkbox?.checked) {
+        if (validation) validation.textContent = 'Please check the box to continue.';
+        checkbox?.focus();
+        return;
+    }
+
+    const acceptButton = document.querySelector('#legal-consent-actions .submit-btn');
+    if (acceptButton) acceptButton.disabled = true;
+    if (validation) validation.textContent = '';
+
+    try {
+        const response = await fetch(`${API_URL}/accept-privacy-consent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accepted: true })
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || `Consent save failed with HTTP ${response.status}`);
+        }
+
+        privacyConsentRequired = false;
+        document.getElementById('legal-modal')?.classList.remove('active');
+        await finishCustomerLogin();
+    } catch (error) {
+        console.error('Could not save privacy consent:', error);
+        if (validation) validation.textContent = 'We could not save your consent. Please try again.';
+    } finally {
+        if (acceptButton) acceptButton.disabled = false;
+    }
 }
 
 function checkout() {
@@ -6519,8 +6613,30 @@ async function saveUsername() {
 }
 
 function openChangePasswordModal() {
+    forgotPasswordMode = false;
+    passwordResetGmail = currentUser?.gmail || '';
+    document.getElementById('password-modal-title').textContent = 'Change Password';
+    document.getElementById('password-reset-email-group').style.display = 'none';
+    document.getElementById('password-otp-instructions').textContent =
+        'Send an OTP to your email to verify your identity.';
     document.getElementById('change-password-modal').style.display = 'flex';
-    // Reset to step 1
+    document.getElementById('password-change-step-1').style.display = 'block';
+    document.getElementById('password-change-step-2').style.display = 'none';
+    document.getElementById('otp-input').value = '';
+    document.getElementById('new-password-input').value = '';
+    document.getElementById('confirm-password-input').value = '';
+}
+
+function openForgotPasswordModal() {
+    forgotPasswordMode = true;
+    passwordResetGmail = document.getElementById('customer-gmail').value.trim().toLowerCase();
+    document.getElementById('customer-login-modal').classList.remove('active');
+    document.getElementById('password-modal-title').textContent = 'Forgot Password';
+    document.getElementById('password-reset-email-group').style.display = 'block';
+    document.getElementById('password-reset-email').value = passwordResetGmail;
+    document.getElementById('password-otp-instructions').textContent =
+        'Enter your customer Gmail address to request a password reset code.';
+    document.getElementById('change-password-modal').style.display = 'flex';
     document.getElementById('password-change-step-1').style.display = 'block';
     document.getElementById('password-change-step-2').style.display = 'none';
     document.getElementById('otp-input').value = '';
@@ -6530,10 +6646,25 @@ function openChangePasswordModal() {
 
 function closeChangePasswordModal() {
     document.getElementById('change-password-modal').style.display = 'none';
+    const wasForgotPassword = forgotPasswordMode;
+    forgotPasswordMode = false;
+    if (wasForgotPassword && !currentUser) {
+        showLoginModal();
+    }
 }
 
 async function requestPasswordChangeOTP() {
-    if (!currentUser || !currentUser.gmail) return;
+    const gmail = forgotPasswordMode
+        ? document.getElementById('password-reset-email').value.trim().toLowerCase()
+        : currentUser?.gmail;
+    if (!gmail) {
+        alert('Please enter your Gmail address.');
+        return;
+    }
+    if (!gmail.endsWith('@gmail.com')) {
+        alert('Please use a valid Gmail address (@gmail.com).');
+        return;
+    }
 
     const loading = document.getElementById('password-otp-request-loading');
     const submitButton = document.getElementById('password-otp-request-submit');
@@ -6544,13 +6675,15 @@ async function requestPasswordChangeOTP() {
         const response = await fetch(`${API_URL}/request-password-change-otp`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ gmail: currentUser.gmail })
+            body: JSON.stringify({ gmail })
         });
         const data = await response.json();
         
-        if (data.success) {
-            alert('OTP sent to your email! Check your inbox.');
-            // Move to step 2
+        if (response.ok && data.success) {
+            passwordResetGmail = gmail;
+            alert(forgotPasswordMode
+                ? data.message
+                : 'OTP sent to your email! Check your inbox.');
             document.getElementById('password-change-step-1').style.display = 'none';
             document.getElementById('password-change-step-2').style.display = 'block';
             document.getElementById('otp-input').focus();
@@ -6567,7 +6700,11 @@ async function requestPasswordChangeOTP() {
 }
 
 async function verifyOTPAndChangePassword() {
-    if (!currentUser || !currentUser.gmail) return;
+    const gmail = forgotPasswordMode ? passwordResetGmail : currentUser?.gmail;
+    if (!gmail) {
+        alert('Please request a password reset code first.');
+        return;
+    }
     
     const otp = document.getElementById('otp-input').value.trim();
     const newPassword = document.getElementById('new-password-input').value;
@@ -6603,7 +6740,7 @@ async function verifyOTPAndChangePassword() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
-                gmail: currentUser.gmail,
+                gmail,
                 otp: otp,
                 new_password: newPassword
             })
@@ -6612,8 +6749,13 @@ async function verifyOTPAndChangePassword() {
         
         if (data.success) {
             alert('Password changed successfully! Please log in again.');
+            const wasForgotPassword = forgotPasswordMode;
             closeChangePasswordModal();
-            confirmLogout();
+            if (wasForgotPassword) {
+                document.getElementById('customer-gmail').value = gmail;
+            } else {
+                logout();
+            }
         } else {
             alert('Error changing password: ' + (data.message || 'Unknown error'));
         }
@@ -6626,9 +6768,25 @@ async function verifyOTPAndChangePassword() {
     }
 }
 
-// Initialize profile on page load if user is logged in
-window.addEventListener('load', function() {
-    if (currentUser && currentUser.gmail) {
-        loadUserProfile();
+// Restore the server-verified session after a page refresh.
+window.addEventListener('load', async function() {
+    try {
+        const response = await fetch(`${API_URL}/auth-session`);
+        const data = await response.json();
+        if (!data.authenticated) return;
+
+        currentUser = { gmail: data.gmail, role: data.role };
+        updateUIAfterLogin();
+
+        if (currentUser.role === 'customer') {
+            if (!data.privacy_consent_current) {
+                openLegalModal('privacy-policy', true);
+                return;
+            }
+            await Promise.all([loadUserProfile(), fetchCustomerHistory(), loadCart()]);
+        }
+        startNotificationRefresh();
+    } catch (error) {
+        console.error('Could not restore sign-in session:', error);
     }
 });
